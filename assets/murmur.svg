@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Murmur starling flock">
+  <defs>
+    <linearGradient id="sky" x1="0.9" y1="0" x2="0.1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#386577"/><stop offset=".52" stop-color="#1d2a50"/><stop offset="1" stop-color="#101831"/>
+    </linearGradient>
+    <path id="starling" d="M-100 -38 Q-44 -34 -9 -7 Q47 -62 100 -46 Q68 -16 21 6 Q18 17 10 29 L-12 23 Q-16 12 -24 5 Q-69 4 -100 -38Z"/>
+  </defs>
+  <rect x="92" y="92" width="840" height="840" rx="196" fill="url(#sky)"/>
+  <use href="#starling" transform="translate(723 290) rotate(-7) scale(.84)" fill="#b1e4dc"/>
+  <use href="#starling" transform="translate(533 344) rotate(9) scale(.63)" fill="#95d6ce"/>
+  <use href="#starling" transform="translate(658 470) rotate(-7) scale(1.43)" fill="#bcebe2"/>
+  <use href="#starling" transform="translate(333 522) rotate(9) scale(.79)" fill="#8bcac7"/>
+  <use href="#starling" transform="translate(447 668) rotate(-6) scale(2.19)" fill="#f1fff9"/>
+</svg>

@@ -1,0 +1,22 @@
+cask "murmur" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "@URL@"
+  name "Murmur"
+  desc "Expanding-grid macOS window manager with local MCP control"
+  homepage "https://github.com/OlofMoriya/murmur"
+
+  depends_on macos: :ventura
+@ARCH@
+  app "Murmur.app"
+  binary "#{appdir}/Murmur.app/Contents/MacOS/murmur"
+
+  uninstall quit: "com.olofmoriya.panegrid"
+
+  caveats <<~EOS
+    Open Murmur from Applications, then allow it in
+    System Settings → Privacy & Security → Accessibility.
+    Use the menu bar icon to pause or quit. Run `murmur mcp` for MCP.
+  EOS
+end
