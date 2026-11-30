@@ -113,31 +113,6 @@ struct App {
     message: Option<(MenuState, String)>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn desktop_reflow_requeues_canceled_placement_even_if_topology_is_unchanged() {
-        let (_, requests) = std::sync::mpsc::channel();
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let mut app = App::new(path, requests);
-        let snapshot = || Snapshot {
-            screens: [(1, Rect::default())].into(),
-            ..Snapshot::default()
-        };
-        app.update_layout_from_scan(snapshot());
-        assert!(app.pending_tile.take().is_some());
-        app.update_layout_from_scan(snapshot());
-        assert!(app.pending_tile.is_none());
-
-        app.reflow_after_space = true;
-        app.update_layout_from_scan(snapshot());
-        assert!(app.pending_tile.is_some_and(|due| due <= Instant::now()));
-        assert!(!app.reflow_after_space);
-    }
-}
-
 fn bindings(cfg: &Config, prefix: bool) -> Vec<Binding> {
     cfg.bindings(prefix)
         .expect("validated config")
@@ -1555,4 +1530,29 @@ pub fn run() -> Result<(), String> {
         pg_run();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_reflow_requeues_canceled_placement_even_if_topology_is_unchanged() {
+        let (_, requests) = std::sync::mpsc::channel();
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let mut app = App::new(path, requests);
+        let snapshot = || Snapshot {
+            screens: [(1, Rect::default())].into(),
+            ..Snapshot::default()
+        };
+        app.update_layout_from_scan(snapshot());
+        assert!(app.pending_tile.take().is_some());
+        app.update_layout_from_scan(snapshot());
+        assert!(app.pending_tile.is_none());
+
+        app.reflow_after_space = true;
+        app.update_layout_from_scan(snapshot());
+        assert!(app.pending_tile.is_some_and(|due| due <= Instant::now()));
+        assert!(!app.reflow_after_space);
+    }
 }
