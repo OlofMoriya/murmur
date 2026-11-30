@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 312" role="img" aria-labelledby="title desc">
+  <title id="title">Murmur</title>
+  <desc id="desc">A flock of starlings sweeps across four glowing window tiles.</desc>
+  <defs>
+    <linearGradient id="night" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#101829"/><stop offset="1" stop-color="#20204a"/>
+    </linearGradient>
+    <linearGradient id="mint" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#9df5d6"/><stop offset="1" stop-color="#539cf0"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#6d50c4" stop-opacity=".55"/><stop offset="1" stop-color="#6d50c4" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="21" height="21" patternUnits="userSpaceOnUse">
+      <circle cx="3" cy="3" r="1" fill="#a6a9ed" opacity=".24"/>
+    </pattern>
+    <clipPath id="card"><rect x="1" y="1" width="958" height="310" rx="24"/></clipPath>
+    <path id="bird" d="M-100 -38 Q-44 -34 -9 -7 Q47 -62 100 -46 Q68 -16 21 6 Q18 17 10 29 L-12 23 Q-16 12 -24 5 Q-69 4 -100 -38Z"/>
+  </defs>
+  <g clip-path="url(#card)">
+    <rect width="960" height="312" fill="url(#night)"/>
+    <ellipse cx="745" cy="153" rx="300" ry="215" fill="url(#glow)"/>
+    <path d="M495 0H960V312H439Z" fill="url(#dots)"/>
+    <g transform="translate(587 54)" stroke-width="1.5">
+      <rect width="137" height="94" rx="12" fill="#232b50" stroke="#6472a7"/>
+      <rect x="149" width="137" height="94" rx="12" fill="#28325b" stroke="#8594da"/>
+      <rect y="106" width="137" height="94" rx="12" fill="#24415b" stroke="url(#mint)"/>
+      <rect x="149" y="106" width="137" height="94" rx="12" fill="#282d58" stroke="#6472a7"/>
+      <path d="M14 21h109m40 0h109M14 127h109m40 0h109" stroke="#a4b4f0" opacity=".26"/>
+      <path d="M16 11h14m135 0h14M16 117h14m135 0h14" stroke="#b0e6df" stroke-linecap="round" opacity=".75"/>
+    </g>
+    <path d="M479 245C603 213 648 156 716 116S851 60 908 44" fill="none" stroke="#9df5d6" stroke-dasharray="2 8" stroke-linecap="round" opacity=".5"/>
+    <g fill="url(#mint)">
+      <use href="#bird" xlink:href="#bird" xmlns:xlink="http://www.w3.org/1999/xlink" transform="translate(554 211) rotate(-8) scale(.34)"/>
+      <use href="#bird" xlink:href="#bird" xmlns:xlink="http://www.w3.org/1999/xlink" transform="translate(653 173) rotate(-12) scale(.56)"/>
+      <use href="#bird" xlink:href="#bird" xmlns:xlink="http://www.w3.org/1999/xlink" transform="translate(754 113) rotate(-4) scale(.43)"/>
+      <use href="#bird" xlink:href="#bird" xmlns:xlink="http://www.w3.org/1999/xlink" transform="translate(840 72) rotate(-11) scale(.29)"/>
+      <use href="#bird" xlink:href="#bird" xmlns:xlink="http://www.w3.org/1999/xlink" transform="translate(898 43) rotate(-12) scale(.18)"/>
+    </g>
+    <g font-family="system-ui, -apple-system, sans-serif">
+      <text x="60" y="86" fill="#9df5d6" font-family="monospace" font-size="14" letter-spacing="3">MACOS WINDOW MANAGER</text>
+      <text x="55" y="173" fill="#f5f6ff" font-size="93" font-weight="800" letter-spacing="-4">Murmur</text>
+      <text x="61" y="220" fill="#c2cff6" font-size="25">Windows move in formation.</text>
+    </g>
+  </g>
+  <rect x="1" y="1" width="958" height="310" rx="24" fill="none" stroke="#6472a7"/>
+</svg>

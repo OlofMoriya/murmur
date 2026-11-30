@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 320" role="img" aria-labelledby="title desc">
+  <title id="title">From one tile to a four-window grid</title>
+  <desc id="desc">Three illustrated desktops show a single editor, an editor and terminal side by side, and four apps in a two-by-two grid.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#11192e"/><stop offset="1" stop-color="#26204a"/></linearGradient>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#7795d8" opacity=".3"/></pattern>
+    <g id="desktop">
+      <rect width="280" height="187" rx="13" fill="#121e34" stroke="#53618a"/>
+      <rect x="1" y="1" width="278" height="185" rx="12" fill="url(#dots)"/>
+      <path d="M0 22h280" stroke="#53618a"/>
+      <path d="M13 11h14m214 0h10m7 0h9" stroke="#89a0cc" stroke-width="2" stroke-linecap="round"/>
+      <path d="m223 12 3 2 5-5m-1 5 2 1 4-4" fill="none" stroke="#a6f3d9" stroke-linecap="round"/>
+    </g>
+    <g id="editor" font-family="monospace" font-size="10">
+      <circle cx="9" cy="10" r="2" fill="#a8f4d9"/><text x="17" y="13" fill="#dceaff">Editor</text>
+      <path d="M9 26h55m-46 8h47m-47 8h73m-82 8h34" stroke="#8fbaff" stroke-width="2" stroke-linecap="round" opacity=".7"/>
+      <path d="M70 26h21m-20 8h27" stroke="#f1a9f7" stroke-width="2" stroke-linecap="round" opacity=".8"/>
+    </g>
+    <g id="terminal" font-family="monospace" font-size="10">
+      <circle cx="9" cy="10" r="2" fill="#a8f4d9"/><text x="17" y="13" fill="#dceaff">Terminal</text>
+      <text x="9" y="35" fill="#a8f4d9">❯ cargo test</text><text x="9" y="50" fill="#cfdfef">21 passed</text>
+    </g>
+  </defs>
+  <rect x="1" y="1" width="958" height="318" rx="23" fill="url(#bg)" stroke="#53618a"/>
+  <g fill="#a8f4d9" font-family="monospace" font-size="13" font-weight="bold" letter-spacing="1.5">
+    <text x="24" y="33">01 / ONE WINDOW</text><text x="340" y="33">02 / TWO WINDOWS</text><text x="656" y="33">03 / FOUR WINDOWS</text>
+  </g>
+  <g transform="translate(24 56)">
+    <use href="#desktop"/>
+    <rect x="11" y="33" width="258" height="143" rx="8" fill="#263a62" stroke="#759cd4"/>
+    <use href="#editor" x="11" y="33"/>
+    <path d="M21 91h63m-52 8h93m-93 8h51m-62 8h28" stroke="#8fbaff" stroke-width="2" stroke-linecap="round" opacity=".45"/>
+  </g>
+  <g transform="translate(340 56)">
+    <use href="#desktop"/>
+    <rect x="11" y="33" width="125" height="143" rx="8" fill="#263a62" stroke="#759cd4"/>
+    <rect x="144" y="33" width="125" height="143" rx="8" fill="#153745" stroke="#70cdb3"/>
+    <use href="#editor" x="11" y="33"/><use href="#terminal" x="144" y="33"/>
+  </g>
+  <g transform="translate(656 56)">
+    <use href="#desktop"/>
+    <rect x="11" y="33" width="125" height="67" rx="8" fill="#263a62" stroke="#759cd4"/>
+    <rect x="144" y="33" width="125" height="67" rx="8" fill="#153745" stroke="#70cdb3"/>
+    <rect x="11" y="109" width="125" height="67" rx="8" fill="#392e5a" stroke="#bc9ae6"/>
+    <rect x="144" y="109" width="125" height="67" rx="8" fill="#493151" stroke="#e3a4c8"/>
+    <use href="#editor" x="11" y="33"/><use href="#terminal" x="144" y="33"/>
+    <g fill="#e6dff3" font-family="monospace" font-size="10"><text x="28" y="123">Safari</text><text x="161" y="123">Notes</text></g>
+    <path d="M21 138h104v25H21z" fill="#b69cea" opacity=".3"/>
+    <path d="M154 139h65m-65 8h96m-96 8h72" stroke="#f2a4c8" stroke-width="2" stroke-linecap="round" opacity=".6"/>
+  </g>
+  <g fill="none" stroke="#a8f4d9" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M314 149h15m-5-5 5 5-5 5M630 149h15m-5-5 5 5-5 5"/>
+  </g>
+  <g fill="#ced8f5" font-family="system-ui, sans-serif" font-size="16">
+    <text x="24" y="282">Room to think.</text><text x="340" y="282">Side by side.</text><text x="656" y="282">A 2 × 2 grid.</text>
+  </g>
+</svg>

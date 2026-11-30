@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 356" role="img" aria-labelledby="title desc">
+  <title id="title">Jump to a window with the visual group picker</title>
+  <desc id="desc">In this illustration, Option plus Space opens the picker. T chooses the Terminals group and 2 focuses its second window, Server.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#10182b"/><stop offset="1" stop-color="#28204a"/></linearGradient>
+    <linearGradient id="focus" x2="1" y2="1"><stop stop-color="#a8f4d9"/><stop offset="1" stop-color="#7acaff"/></linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><path d="M20 0H0V20" fill="none" stroke="#6882ba" opacity=".17"/></pattern>
+  </defs>
+  <rect x="1" y="1" width="958" height="354" rx="23" fill="url(#bg)" stroke="#53618a"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="29" y="39" fill="#a8f4d9" font-family="monospace" font-size="13" font-weight="bold" letter-spacing="2">WINDOW PICKER / DEMO</text>
+    <text x="28" y="93" fill="#f3f5ff" font-size="35" font-weight="750">Zero window hunt.</text>
+    <text x="29" y="121" fill="#bfcbed" font-size="15">Open the picker. Pick a group. Hit a number.</text>
+    <g transform="translate(29 152)" font-size="14" font-weight="bold">
+      <rect width="139" height="40" rx="9" fill="#273752" stroke="#607fb7"/>
+      <text x="69.5" y="25" text-anchor="middle" fill="#e8f2ff">Option + Space</text>
+      <path d="M150 20h16m-5-5 5 5-5 5" fill="none" stroke="#8facce" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="176" width="41" height="40" rx="9" fill="#352e5a" stroke="#b49bea"/>
+      <text x="196.5" y="25" text-anchor="middle" fill="#f0e6fc">T</text>
+      <path d="M228 20h16m-5-5 5 5-5 5" fill="none" stroke="#8facce" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="254" width="41" height="40" rx="9" fill="url(#focus)"/>
+      <text x="274.5" y="25" text-anchor="middle" fill="#142b41">2</text>
+    </g>
+    <text x="29" y="224" fill="#cbd6f3" font-size="15">Example: Terminals → Server</text>
+    <path d="M29 262h312" stroke="#596b94"/>
+    <text x="29" y="292" fill="#b2bfe4" font-size="13">Return jumps to the last-used window in a group.</text>
+  </g>
+  <g transform="translate(389 27)" font-family="system-ui, sans-serif">
+    <rect width="543" height="300" rx="15" fill="#121d34" stroke="#6574a0"/>
+    <rect x="1" y="27" width="541" height="258" fill="url(#grid)"/>
+    <path d="M0 27h543" stroke="#6574a0"/>
+    <text x="14" y="18" fill="#c9d5f4" font-size="11">Murmur</text>
+    <path d="m465 15 4 2 5-6m-1 5 3 1 5-6m8 4h15m7 0h14" fill="none" stroke="#a8f4d9" stroke-width="1.5" stroke-linecap="round"/>
+    <rect x="15" y="48" width="184" height="234" rx="11" fill="#202a47" stroke="#667dac" stroke-dasharray="4 4"/>
+    <rect x="210" y="48" width="318" height="234" rx="11" fill="#242342" stroke="#be9afa" stroke-width="2"/>
+    <g font-size="13" font-weight="700">
+      <rect x="27" y="60" width="25" height="24" rx="5" fill="#43567d"/><text x="39.5" y="77" text-anchor="middle" fill="#f0f4ff">E</text>
+      <text x="60" y="77" fill="#d9e5ff">Editor</text>
+      <rect x="222" y="60" width="25" height="24" rx="5" fill="#be9afa"/><text x="234.5" y="77" text-anchor="middle" fill="#241d3e">T</text>
+      <text x="255" y="77" fill="#f0dfff">Terminals</text>
+    </g>
+    <rect x="27" y="97" width="160" height="171" rx="8" fill="#27395e" stroke="#5670a2"/>
+    <path d="M39 119h136m-136 14h57m-42 11h72m-72 11h83m-98 11h39m-24 11h61" stroke="#90adf2" stroke-width="2" stroke-linecap="round" opacity=".53"/>
+    <rect x="222" y="97" width="294" height="80" rx="8" fill="#1c3143" stroke="#6385a1"/>
+    <rect x="222" y="188" width="294" height="80" rx="8" fill="#193949" stroke="url(#focus)" stroke-width="2"/>
+    <g font-family="monospace" font-size="12">
+      <rect x="234" y="108" width="23" height="23" rx="5" fill="#466481"/><text x="245.5" y="124" text-anchor="middle" fill="#f0f4ff">1</text>
+      <text x="266" y="124" fill="#ddeaff">Shell</text><text x="234" y="153" fill="#a7c4df">❯ git status</text>
+      <rect x="234" y="199" width="23" height="23" rx="5" fill="url(#focus)"/><text x="245.5" y="215" text-anchor="middle" fill="#172940" font-weight="bold">2</text>
+      <text x="266" y="215" fill="#e4fff6">Server</text><text x="234" y="244" fill="#98e7d7">❯ Server ready</text>
+    </g>
+  </g>
+</svg>

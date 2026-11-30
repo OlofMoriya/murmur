@@ -1,22 +1,51 @@
-<img src="assets/murmur.svg" width="96" height="96" alt="Murmur icon">
-
 # Murmur
 
-A Rust window manager for macOS. New windows join an expanding grid; the fourth makes a 2×2 split by default. There’s no replacement for macOS desktops. The app lives in the menu bar and includes a local MCP server.
+<p align="center">
+  <img src="assets/readme-banner.svg" width="960" alt="Murmur — Windows move in formation. A flock of starlings sweeps across four glowing window tiles.">
+</p>
+
+<p align="center">
+  <strong>macOS 13+ · Rust · Menu bar · Local MCP</strong> ·
+  <a href="https://github.com/OlofMoriya/murmur/actions/workflows/macos.yml">CI builds</a>
+</p>
+
+<p align="center">
+  <a href="#try-murmur">Quick start</a> · <a href="#shortcuts">Shortcuts</a> · <a href="#config">Config</a> · <a href="#mcp-and-cli">MCP &amp; CLI</a> · <a href="#build-and-distribution">Build</a>
+</p>
+
+**Open four windows. Get a 2×2 grid. Never drag a window just to make room for the next one.** Murmur is a tiling window manager that lives in your menu bar and works with native macOS Spaces.
+
+| Make room | Find your window | Ask your MCP client |
+| --- | --- | --- |
+| New windows tile automatically. Drag a shared divider to give an app more space. | Hit <kbd>⌥</kbd> <kbd>Space</kbd>, then a group letter and window number. | Describe a layout, [preview it on your desktop](#mcp-and-cli), and apply it when it looks right. |
+
+## See it in action
+
+![Illustrated demo: one editor tile, then an editor and terminal side by side, then four apps in a two-by-two grid](assets/demo-tiling.svg)
+
+*Open another app and the grid makes room for it. The fourth window completes the default 2×2 layout.*
 
 ## Try Murmur
 
-On the build Mac, start the locally built bundle:
+From a checkout on macOS 13 or later with Rust, `jq`, and Xcode or the Command Line Tools:
 
 ```sh
+scripts/package.sh
 open "$PWD/dist/Murmur.app"
 ```
 
-If Murmur doesn’t have Accessibility permission, it shows a prompt with **Open Settings**. If you dismiss it, **Accessibility Settings** in the menu bar opens the same pane. Allow the exact app you launched under **System Settings → Privacy & Security → Accessibility**. If it doesn’t appear automatically, add it with `+`. As soon as access is granted it will tile eligible windows already on screen. Try it on a fresh Space with four ordinary Finder or TextEdit windows. Press `Option+Shift+Space` or choose **Pause / Resume Murmur** from the menu bar to suspend window actions without moving the windows back. Press it again to resume and retile. Quitting does not restore old window frames.
+1. **Grant Accessibility.** Follow the prompt, or open **System Settings → Privacy & Security → Accessibility**. Enable the exact copy you launched; add it with **+** if it isn’t listed.
+2. **Watch the grid grow.** Open four Finder or TextEdit windows on a fresh Space. Eligible windows already on screen tile as soon as access is granted.
+3. **Take a break.** Press <kbd>⌥</kbd> <kbd>⇧</kbd> <kbd>Space</kbd> to pause or resume. Pausing or quitting leaves windows where they are.
 
-### Homebrew
+<details>
+<summary>Install with the local Homebrew cask</summary>
 
-The development cask is in the local tap `olofmoriya/murmur-local`. From this checkout, `scripts/install-local.sh` builds the app, generates a checksummed cask, and installs it in `/Applications`. The cask also links `murmur` into the Homebrew bin directory. Do not launch both copies of the app. The cask bundle is ad-hoc signed; if macOS blocks that copy, use the locally built bundle above. No global security setting needs to change.
+Run `scripts/install-local.sh` from this checkout to build the app and generate a checksummed cask. It installs Murmur in `/Applications` and links `murmur` into Homebrew’s bin directory. If it’s already installed, run `brew reinstall --cask olofmoriya/murmur-local/murmur` after the script finishes.
+
+Run only one copy at a time. The cask is ad-hoc signed; if macOS blocks it, try the locally built bundle above. No global security setting needs to change.
+
+</details>
 
 ## Shortcuts
 
@@ -25,6 +54,8 @@ The menu-bar icon shows **starlings** while active, a **pause symbol** while pau
 Open **Guide & Shortcuts…** from the menu bar for a quick guide and the shortcuts from your loaded config. The guide updates when Murmur reloads a valid config.
 
 ### Visual group picker
+
+![Illustrated demo: Option+Space opens the picker, T selects Terminals, and 2 focuses the Server window](assets/demo-picker.svg)
 
 Press **Option+Space** to outline the visible groups and see keyboard badges. Type a group letter and then a window number, such as **`t` → `2`**. An unnamed group gets a temporary letter. Stacked groups show a numbered list; for groups with more than nine windows, press `[` or `]` after selecting the group to page through them. Press **Return** after the group letter to focus its last-used window (or its first window if no focus history is available). Press **Esc** to cancel.
 
@@ -44,19 +75,32 @@ Use **Name Focused Group…** in the menu to set a session name and a preferred 
 | `Option+Space`, then `1`–`9` | Send the focused window to a numbered desktop on the main display (experimental; opt in below) |
 | `Option+Space`, then `n` | Move the focused window to a new group |
 | `Option+Space`, then `r` | Retile visible groups |
+| `Option+Space`, then `u` | Undo the last layout change |
 | `Esc` | Cancel shortcut mode or the picker. The picker expires after 4.5 seconds by default. |
+
+<details>
+<summary>Shortcut not firing?</summary>
 
 If `Option+Space` doesn’t switch to the keyboard icon, try **Enter Shortcut Mode** in the menu. If that works, another app may be intercepting `Option+Space`; try changing `prefix` in `[shortcuts]` (for example, `prefix = "alt+;"`). `murmur status` shows `prefix_active`, `last_shortcut`, and registration or action errors. If macOS blocks the follow-up keys, check Accessibility and Input Monitoring. Direct shortcuts such as `Option+Shift+F` don’t use the prefix.
 
-Drag a tiled window by its title bar and drop the pointer inside another tiled window on the same display to swap their slots, including across groups. A white border marks the target window while you drag. Floating, excluded, and resized windows don’t trigger a swap. Murmur verifies which window you grabbed, so dragging a float over a tile does not highlight or swap that tile. Set `drag_swap = false` to disable this.
+</details>
 
-Drag the gap between tiles in the same group, or resize a tiled window at a shared edge, and release to resize the adjacent tiles. Unsupported edges and stacked windows snap back to their tiled sizes. Floating windows resize normally. A successful resize can be undone, and custom sizes apply while the same group order and base layout are in use. Set `resize_tiles = false` to disable automatic resize reflow.
+### Mouse moves
+
+**Swap tiles.** Drag a tiled window by its title bar and drop the pointer inside another tiled window on the same display to swap their slots, including across groups. A white border marks the target window while you drag. Floating, excluded, and resized windows don’t trigger a swap. Murmur verifies which window you grabbed, so dragging a float over a tile does not highlight or swap that tile. Set `drag_swap = false` to disable this.
+
+**Resize a split.** Drag the gap between tiles in the same group, or resize a tiled window at a shared edge, and release to resize the adjacent tiles. Unsupported edges and stacked windows snap back to their tiled sizes. Floating windows resize normally. A successful resize can be undone, and custom sizes apply while the same group order and base layout are in use. Set `resize_tiles = false` to disable automatic resize reflow.
+
+<details>
+<summary>How groups, stacking, and floating work</summary>
 
 Groups split the display side by side by default, so up/down group moves only have a destination if you configure a vertical or grid group arrangement. In a stacked group, each member uses the full group rectangle; focusing a member raises it above the others. A new window joins the previously focused visible tiled group when possible. Switching layouts keeps window order. Floating windows can be clicked or focused explicitly through MCP, but have no active group, take no tile, and are skipped by the picker and directional focus. They remain floating until you toggle them back; they normally return to their previous group. If macOS refuses to place the window, it stays floating and `murmur status` reports the failure in `last_float_toggle`. Excluded windows are never moved or returned by the managed-window listing. System Settings is excluded by default. When you close a focused managed window, Murmur keeps macOS’s next focus if it’s a managed window; otherwise it tries the nearest visible managed window, preferring the same group and display.
 
+</details>
+
 ## Config
 
-Open **Open Config** from the menu, or run `murmur config path`. The default is `~/.config/murmur/config.toml` (overridable with `MURMUR_CONFIG` or `XDG_CONFIG_HOME` in the app environment). On first launch, Murmur copies your existing Panegrid config if the new file doesn’t exist. `murmur config defaults` prints the defaults and `murmur config validate FILE` checks an edited file. Defaults include a single column-width tile at count one, two side-by-side tiles at two, `[2, 1]` at three, and `[2, 2]` at four. Other counts use a roughly square fallback grid.
+Choose **Open Config** from the menu, or run `murmur config path`. The default is `~/.config/murmur/config.toml` (overridable with `MURMUR_CONFIG` or `XDG_CONFIG_HOME` in the app environment). On first launch, Murmur copies your existing Panegrid config if the new file doesn’t exist. `murmur config defaults` prints the defaults and `murmur config validate FILE` checks an edited file. Defaults include a single column-width tile at count one, two side-by-side tiles at two, `[2, 1]` at three, and `[2, 2]` at four. Other counts use a roughly square fallback grid.
 
 ```toml
 gap = 8.0
@@ -89,7 +133,13 @@ Edits and atomic file replacements are picked up within about half a second. Inv
 
 ## MCP and CLI
 
-Start the GUI first. Typical MCP client configuration:
+**Ask for a layout. See it before a window moves.** Murmur’s local Model Context Protocol (MCP) server lets a compatible client inspect windows, change layouts, and preview a new grouping on your desktop. Review the proposal in Murmur, then click **Apply** or **Cancel**.
+
+![Illustrated MCP demo: a client asks Murmur to group two terminals, and Murmur displays a proposed layout with Apply and Cancel controls](assets/demo-mcp.svg)
+
+Try asking your client: “Put my two terminal windows in a group called Terminals. Preview it first.”
+
+Start the Murmur app first, then add the server to your MCP client:
 
 ```json
 {
@@ -123,9 +173,16 @@ murmur undo
 
 ## Spaces and macOS limits
 
+<details>
+<summary>Which windows can Murmur tile?</summary>
+
 Murmur observes application and window changes through Accessibility and `NSWorkspace`, with periodic reconciliation for apps that miss notifications. It matches Accessibility windows to on-screen Quartz window IDs when available, with a frame-matching fallback. This helps distinguish overlapping tiled and floating windows. Ambiguous windows can be skipped; full-screen, hidden, minimized, dialog and non-resizable windows aren’t tiled. App-imposed minimum sizes can prevent a clean split. Multi-display and Space membership are best effort.
 
-**Another display:** With **System Settings → Desktop & Dock → Displays have separate Spaces** enabled, each monitor has its own visible desktop. Murmur can move a window to the desktop currently visible on another monitor. Use the menu, `Option+Space` then `m`, or MCP `send_to_display`. By default it cycles through connected displays; use `murmur status` to see their names and IDs. A named shortcut target is optional:
+</details>
+
+### Move to another display
+
+With **System Settings → Desktop & Dock → Displays have separate Spaces** enabled, each monitor has its own visible desktop. Murmur can move a window to the desktop currently visible on another monitor. Use the menu, `Option+Space` then `m`, or MCP `send_to_display`. By default it cycles through connected displays; use `murmur status` to see their names and IDs. A named shortcut target is optional:
 
 ```toml
 # At the root of config.toml, before any table headers:
@@ -137,7 +194,9 @@ desk = "DELL U2723QE" # Replace with the exact display name shown by status
 
 `send_to_display` can also take `{"target":"desk"}` or an explicit `display` ID. Full-screen Spaces and windows that refuse movement may not accept placement.
 
-**A numbered desktop:** Create desktops with the **+** in Mission Control. Enable **Switch to Desktop 1**, **2**, etc. under **System Settings → Keyboard → Keyboard Shortcuts → Mission Control**, for both the origin and the destination. Turn off **Automatically rearrange Spaces based on most recent use** so the numbers stay predictable.
+### Send to a numbered desktop · Experimental
+
+Create desktops with the **+** in Mission Control. Enable **Switch to Desktop 1**, **2**, etc. under **System Settings → Keyboard → Keyboard Shortcuts → Mission Control**, for both the origin and the destination. Turn off **Automatically rearrange Spaces based on most recent use** so the numbers stay predictable.
 
 Set `experimental_space_send = true` at the root of `config.toml`. Choose **Send Window to Desktop** in the menu, press `Option+Space` then the desktop number, or call MCP `send_to_space` with `{"desktop":3}`. If you have an existing `[prefix_keys]` table, add e.g. `send_to_space_3 = "3"`; an explicit table replaces the defaults. This only targets desktops 1–9 on the main display. The menu command and keyboard shortcut show a brief on-screen result. For programmatic sends, check `last_space_transfer` in `murmur status` or MCP `status`. No SIP changes or injection into Dock are required.
 
@@ -147,11 +206,14 @@ macOS doesn’t expose a supported API for this move. Where the newer private Sk
 
 Use macOS 13 or later, a recent stable Rust toolchain, and Xcode or the Command Line Tools. `cargo test --locked` tests layout, window/group transitions, config validation, and MCP request handling. `scripts/package.sh` produces the native app, ZIP, retina tray icons, and app icon. For both Apple Silicon and Intel, install `aarch64-apple-darwin` and `x86_64-apple-darwin` Rust targets and run `scripts/package.sh --universal`.
 
-The included CI builds a universal test artifact. For a public release, use a Developer ID Application identity (`MURMUR_SIGN_IDENTITY`) and a notarytool keychain profile (`MURMUR_NOTARY_PROFILE`) with the packaging script. Then upload the signed, notarized ZIP to the corresponding GitHub release and generate the cask:
+[macOS CI](https://github.com/OlofMoriya/murmur/actions/workflows/macos.yml) builds an ad-hoc-signed universal test archive. For a public release, set `MURMUR_SIGN_IDENTITY` to a Developer ID Application identity and `MURMUR_NOTARY_PROFILE` to a notarytool keychain profile before packaging:
 
 ```sh
-zip="$PWD/dist/Murmur-0.1.19-macos-universal.zip"
-scripts/cask.sh "$zip" "https://github.com/OlofMoriya/murmur/releases/download/v0.1.19/$(basename "$zip")"
+zip=$(scripts/package.sh --universal)
+filename=$(basename "$zip")
+version=${filename#Murmur-}
+version=${version%-macos-universal.zip}
+scripts/cask.sh "$zip" "https://github.com/OlofMoriya/murmur/releases/download/v$version/$filename"
 ```
 
-Save that output as `Casks/murmur.rb` in the distribution tap. No GitHub release or remote tap update has been published.
+Upload the signed, notarized ZIP to the corresponding GitHub release and save the cask output as `Casks/murmur.rb` in the distribution tap.
