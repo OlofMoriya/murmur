@@ -17,7 +17,7 @@ jobs:
       - name: Build universal test archive
         run: |
           archive=$(scripts/package.sh --universal)
-          lipo -verify_arch arm64 x86_64 dist/Murmur.app/Contents/MacOS/murmur
+          lipo dist/Murmur.app/Contents/MacOS/murmur -verify_arch arm64 x86_64
           shasum -a 256 "$archive" > dist/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
