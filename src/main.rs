@@ -1,16 +1,21 @@
 #[cfg(target_os = "macos")]
 mod app;
 mod config;
+mod guide;
 mod ipc;
 mod layout;
 mod mcp;
 mod model;
+#[cfg(target_os = "macos")]
+mod picker;
+mod resize;
+mod transactions;
 
 use serde_json::{Value, json};
 
 fn help() {
     println!(
-        "Murmur {} — macOS expanding-grid window manager\n\n  open -a Murmur                 Start the menu-bar app\n  murmur status [--titles]       Inspect managed windows\n  murmur command '<json>'       Run a window command\n  murmur retile                  Reapply the layout\n  murmur config path             Locate config.toml\n  murmur config defaults         Print default TOML\n  murmur config validate FILE    Validate a TOML file without saving\n  murmur mcp                     Run a local MCP server over stdio",
+        "Murmur {} — macOS expanding-grid window manager\n\n  open -a Murmur                 Start the menu-bar app\n  murmur status [--titles]       Inspect managed windows\n  murmur command '<json>'       Run a window command\n  murmur retile                  Reapply the layout\n  murmur undo                    Undo the last layout change\n  murmur grouping preview JSON   Show a grouping preview\n  murmur grouping apply ID       Apply a grouping preview\n  murmur grouping cancel ID      Cancel a grouping preview\n  murmur config path             Locate config.toml\n  murmur config defaults         Print default TOML\n  murmur config validate FILE    Validate a TOML file without saving\n  murmur mcp                     Run a local MCP server over stdio",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -36,6 +41,20 @@ fn run() -> Result<(), String> {
             json!({"include_titles":parts.len()==2}),
         )?),
         ["retile"] => print_value(ipc::call("command", json!({"action":"retile"}))?),
+        ["undo"] => print_value(ipc::call("undo_layout", json!({}))?),
+        ["grouping", "preview", input] => print_value(ipc::call(
+            "preview_grouping",
+            serde_json::from_str(input).map_err(|e| e.to_string())?,
+        )?),
+        ["grouping", operation @ ("apply" | "cancel"), id] => {
+            let id = id
+                .parse::<u64>()
+                .map_err(|_| "expected a numeric plan ID")?;
+            print_value(ipc::call(
+                &format!("{operation}_grouping"),
+                json!({"plan_id":id}),
+            )?)
+        }
         ["command", data] => print_value(ipc::call(
             "command",
             serde_json::from_str(data).map_err(|e| e.to_string())?,

@@ -57,6 +57,22 @@ fn tools() -> Value {
             )
         ),
         tool(
+            "send_to_space",
+            "Experimentally send a window to a numbered native desktop on the main display, then remain on or return to the original desktop. May briefly switch desktops. The result is reported asynchronously by status.",
+            schema(
+                json!({"window":win,"desktop":{"type":"integer","minimum":1,"maximum":9}}),
+                &["desktop"]
+            )
+        ),
+        tool(
+            "name_group",
+            "Name a visible tiled group for this session and assign a picker letter. Omit group and window to name the focused group.",
+            schema(
+                json!({"name":{"type":"string","minLength":1,"maxLength":36},"key":{"type":"string","pattern":"^[A-Za-z]$"},"group":{"type":"object","properties":{"display":{"type":"integer","minimum":1},"id":{"type":"integer","minimum":0}},"required":["display","id"],"additionalProperties":false},"window":win}),
+                &["name"]
+            )
+        ),
+        tool(
             "new_group",
             "Move a window into a new group on the same display.",
             schema(json!({"window":win}), &[])
@@ -95,6 +111,35 @@ fn tools() -> Value {
             schema(json!({}), &[])
         ),
         tool(
+            "preview_grouping",
+            "Preview a whole batch of grouped windows without moving anything. Shows an Apply/Cancel card. Group membership not listed in the request stays intact, though tiles may reflow. Do not apply until the user approves.",
+            schema(
+                json!({"groups":{"type":"array","minItems":1,"maxItems":24,"items":schema(json!({"name":{"type":"string","minLength":1,"maxLength":36},"windows":{"type":"array","minItems":1,"items":win},"layout":{"type":"string","enum":["grid","horizontal","vertical","mixed","stacked"]},"key":{"type":"string","pattern":"^[A-Za-z]$"}}), &["name","windows"])}}),
+                &["groups"]
+            )
+        ),
+        tool(
+            "apply_grouping",
+            "Apply a pending grouping preview after explicit user approval. Rejects stale plans; returns an undo_id.",
+            schema(
+                json!({"plan_id":{"type":"integer","minimum":1}}),
+                &["plan_id"]
+            )
+        ),
+        tool(
+            "cancel_grouping",
+            "Dismiss a pending grouping preview without moving windows.",
+            schema(
+                json!({"plan_id":{"type":"integer","minimum":1}}),
+                &["plan_id"]
+            )
+        ),
+        tool(
+            "undo_layout",
+            "Undo the most recent layout/grouping change, including shortcut changes. Returns placement failures and skipped windows. Does not undo native desktop or display moves.",
+            schema(json!({"undo_id":{"type":"integer","minimum":1}}), &[])
+        ),
+        tool(
             "set_gaps",
             "Persist one or both gaps in points without replacing the rest of the config. Set retile to true to apply to open windows immediately.",
             schema(
@@ -119,10 +164,11 @@ fn invoke(name: &str, mut args: Value) -> Result<Value, String> {
     }
     let obj = args.as_object_mut().ok_or("arguments must be an object")?;
     match name {
-        "status" | "config_read" | "config_write" | "set_gaps" => ipc::call(name, args),
+        "status" | "config_read" | "config_write" | "set_gaps" | "preview_grouping"
+        | "apply_grouping" | "cancel_grouping" | "undo_layout" => ipc::call(name, args),
         "focus_direction" | "focus_window" | "move_window" | "toggle_float" | "send_to_group"
-        | "send_to_group_id" | "send_to_display" | "new_group" | "set_layout" | "cycle_layout"
-        | "toggle_stack" | "retile" | "set_paused" => {
+        | "send_to_group_id" | "send_to_display" | "send_to_space" | "name_group" | "new_group"
+        | "set_layout" | "cycle_layout" | "toggle_stack" | "retile" | "set_paused" => {
             if obj.contains_key("action") {
                 return Err("unexpected action argument".into());
             }
@@ -156,7 +202,7 @@ fn handle(req: Value, invoke: impl FnOnce(&str, Value) -> Result<Value, String>)
                 "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => version,
                 _ => "2025-11-25",
             };
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"murmur","version":env!("CARGO_PKG_VERSION")},"instructions":"Control the local Murmur menu-bar app. Run status to get live display, window, and group IDs. Sending to a display moves to its currently visible Space; sending to an inactive Space is not supported."})
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"murmur","version":env!("CARGO_PKG_VERSION")},"instructions":"Control the local Murmur menu-bar app. Run status to get live display, window, and group IDs. Sending to a display moves to its currently visible Space. Sending to an inactive main-display desktop is experimental and must be enabled in the config."})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools()}),

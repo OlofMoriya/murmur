@@ -23,6 +23,7 @@ pub const ACTIONS: &[(&str, u32)] = &[
     ("new_group", 13),
     ("send_to_display", 14),
     ("toggle_stack", 15),
+    ("undo_layout", 35),
     ("toggle_pause", TOGGLE_PAUSE),
 ];
 pub const PREFIX: &[(&str, u32)] = &[
@@ -35,7 +36,17 @@ pub const PREFIX: &[(&str, u32)] = &[
     ("new_group", 13),
     ("send_to_display", 14),
     ("retile", 10),
+    ("undo_layout", 35),
     ("cancel", 29),
+    ("send_to_space_1", 41),
+    ("send_to_space_2", 42),
+    ("send_to_space_3", 43),
+    ("send_to_space_4", 44),
+    ("send_to_space_5", 45),
+    ("send_to_space_6", 46),
+    ("send_to_space_7", 47),
+    ("send_to_space_8", 48),
+    ("send_to_space_9", 49),
 ];
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -46,7 +57,10 @@ pub struct Config {
     pub layout: Layout,
     pub group_layout: Layout,
     pub prefix_timeout_ms: u64,
+    pub group_picker_timeout_ms: u64,
     pub drag_swap: bool,
+    pub resize_tiles: bool,
+    pub experimental_space_send: bool,
     pub display_targets: BTreeMap<String, String>,
     pub default_display_target: Option<String>,
     pub grid: BTreeMap<String, Vec<usize>>,
@@ -83,7 +97,10 @@ impl Default for Config {
             layout: Layout::Grid,
             group_layout: Layout::Horizontal,
             prefix_timeout_ms: 1800,
+            group_picker_timeout_ms: 4500,
             drag_swap: true,
+            resize_tiles: true,
+            experimental_space_send: false,
             display_targets: BTreeMap::new(),
             default_display_target: None,
             grid: [
@@ -106,6 +123,7 @@ impl Default for Config {
                 ("move_right", "alt+shift+l"),
                 ("prefix", "alt+space"),
                 ("toggle_pause", "alt+shift+space"),
+                ("toggle_float", "alt+shift+f"),
                 ("toggle_stack", "ctrl+,"),
                 ("cycle_layout", "ctrl+."),
             ]),
@@ -114,12 +132,21 @@ impl Default for Config {
                 ("send_down", "j"),
                 ("send_up", "k"),
                 ("send_right", "l"),
-                ("toggle_float", "f"),
                 ("cycle_layout", "g"),
                 ("new_group", "n"),
                 ("send_to_display", "m"),
                 ("retile", "r"),
+                ("undo_layout", "u"),
                 ("cancel", "escape"),
+                ("send_to_space_1", "1"),
+                ("send_to_space_2", "2"),
+                ("send_to_space_3", "3"),
+                ("send_to_space_4", "4"),
+                ("send_to_space_5", "5"),
+                ("send_to_space_6", "6"),
+                ("send_to_space_7", "7"),
+                ("send_to_space_8", "8"),
+                ("send_to_space_9", "9"),
             ]),
             exclude: vec![Rule {
                 bundle: Some("com.apple.systempreferences".into()),
@@ -166,6 +193,9 @@ impl Config {
             .all(|g| (0. ..=100.).contains(&g))
         {
             return Err("gaps must be between 0 and 100".into());
+        }
+        if !(500..=15000).contains(&self.group_picker_timeout_ms) {
+            return Err("group_picker_timeout_ms must be 500–15000".into());
         }
         if !(150..=5000).contains(&self.prefix_timeout_ms) {
             return Err("prefix_timeout_ms must be 150–5000".into());
@@ -240,7 +270,7 @@ impl Config {
     }
 }
 
-fn key(s: &str) -> Result<(u32, u32), String> {
+pub fn key(s: &str) -> Result<(u32, u32), String> {
     // Carbon virtual keycodes, using the physical ANSI positions for letters and digits.
     const KEYS: &[(&str, u32)] = &[
         ("a", 0),

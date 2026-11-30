@@ -1,6 +1,8 @@
 use crate::{
     config::Config,
     layout::{self, Direction, Layout, Rect},
+    resize::{self, TileSizing},
+    transactions::{Checkpoint, GroupChange, Mark, Slot, State},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,15 +27,14 @@ pub struct Group {
     pub id: u64,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Membership {
     group: u64,
     assigned: bool,
     floating: bool,
-    missed: u8,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Snapshot {
     pub screens: BTreeMap<u32, Rect>,
     pub screen_names: BTreeMap<u32, String>,
@@ -41,13 +42,16 @@ pub struct Snapshot {
     pub closed: BTreeSet<u64>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Model {
     pub snap: Snapshot,
     members: BTreeMap<u64, Membership>,
     order: Vec<u64>,
     layouts: BTreeMap<u64, Layout>,
     before_stack: BTreeMap<u64, Layout>,
+    labels: BTreeMap<u64, GroupLabel>,
+    recent: BTreeMap<Group, u64>,
+    sizing: BTreeMap<Group, TileSizing>,
     next_group: u64,
     pub paused: bool,
 }
@@ -85,6 +89,16 @@ pub enum Command {
         display: Option<u32>,
         target: Option<String>,
     },
+    NameGroup {
+        name: String,
+        key: Option<String>,
+        group: Option<Group>,
+        window: Option<u64>,
+    },
+    SendToSpace {
+        desktop: u8,
+        window: Option<u64>,
+    },
     SetLayout {
         layout: Layout,
         window: Option<u64>,
@@ -101,10 +115,45 @@ pub enum Command {
     Retile,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GroupLabel {
+    pub name: String,
+    pub key: char,
+}
+
+pub struct PickerGroup {
+    pub group: Group,
+    pub frame: Rect,
+    pub label: Option<GroupLabel>,
+    pub stacked: bool,
+    pub windows: Vec<PickerWindow>,
+    pub recent: Option<u64>,
+}
+pub struct PickerWindow {
+    pub id: u64,
+    pub rect: Rect,
+    pub title: String,
+}
+
 pub enum Effect {
     None,
     Focus(u64),
-    MoveToDisplay { id: u64, display: u32, frame: Rect },
+    FloatChanged {
+        id: u64,
+        floating: bool,
+        previous_group: u64,
+        refocus: bool,
+    },
+    MoveToDisplay {
+        id: u64,
+        display: u32,
+        frame: Rect,
+    },
+    MoveToSpace {
+        id: u64,
+        desktop: u8,
+        display: u32,
+    },
     Retile,
 }
 struct Plan {
@@ -115,18 +164,27 @@ struct Plan {
 pub type Point = (f64, f64);
 pub struct Drag {
     start: Point,
+    source: (u64, Group, Rect),
     slots: Vec<(u64, Group, Rect)>,
+    swap_allowed: bool,
+    gap_edge: Option<(bool, bool)>,
 }
 impl Drag {
+    pub fn source_id(&self) -> u64 {
+        self.source.0
+    }
+    pub fn group(&self, model: &Model) -> Group {
+        model
+            .snap
+            .windows
+            .get(&self.source.0)
+            .map_or(self.source.1, |w| model.group(w))
+    }
     pub fn preview(&self, end: Point) -> Option<Rect> {
-        if (end.0 - self.start.0).hypot(end.1 - self.start.1) < 18. {
+        if !self.swap_allowed || (end.0 - self.start.0).hypot(end.1 - self.start.1) < 18. {
             return None;
         }
-        let &(from, group, source_rect) = self
-            .slots
-            .iter()
-            .filter(|(_, _, r)| contains(*r, self.start) && self.start.1 - r.y <= 60.)
-            .min_by(|a, b| (self.start.1 - a.2.y).total_cmp(&(self.start.1 - b.2.y)))?;
+        let (from, group, source_rect) = self.source;
         self.slots
             .iter()
             .filter(|(id, g, r)| {
@@ -143,28 +201,238 @@ fn contains(r: Rect, (x, y): Point) -> bool {
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
 }
 
+fn near_resize_edge(r: Rect, (x, y): Point) -> bool {
+    const EDGE: f64 = 11.;
+    x >= r.x - 5.
+        && x <= r.x + r.w + 5.
+        && y >= r.y - 5.
+        && y <= r.y + r.h + 5.
+        && ((x - r.x).abs() <= EDGE
+            || (r.x + r.w - x).abs() <= EDGE
+            || (y - r.y).abs() <= EDGE
+            || (r.y + r.h - y).abs() <= EDGE)
+}
+fn interaction_start(cfg: &Config, r: Rect, p: Point) -> bool {
+    (cfg.resize_tiles && near_resize_edge(r, p))
+        || (cfg.drag_swap && contains(r, p) && p.1 - r.y <= 60.)
+}
+
 impl Model {
-    pub fn begin_drag(&self, cfg: &Config, start: Point) -> Option<Drag> {
+    pub fn is_floating(&self, id: u64) -> bool {
+        self.members.get(&id).is_some_and(|member| member.floating)
+    }
+    pub fn might_drag_tile(&self, cfg: &Config, start: Point) -> bool {
+        self.topology(cfg).iter().any(|(id, _)| {
+            let rect = self.snap.windows[id].rect;
+            interaction_start(cfg, rect, start)
+                || (cfg.resize_tiles
+                    && !contains(rect, start)
+                    && contains(
+                        Rect {
+                            x: rect.x - cfg.gap - 2.,
+                            y: rect.y - cfg.gap - 2.,
+                            w: rect.w + 2. * cfg.gap + 4.,
+                            h: rect.h + 2. * cfg.gap + 4.,
+                        },
+                        start,
+                    ))
+        })
+    }
+    pub fn gap_drag(&self, cfg: &Config, start: Point) -> Option<(Drag, Point)> {
+        if !cfg.resize_tiles {
+            return None;
+        }
+        let plan = self.plan(cfg);
+        let mut closest = None;
+        let mut distance = f64::INFINITY;
+        for (group, ids) in self.groups(cfg) {
+            if self.layout(group, cfg) == Layout::Stacked {
+                continue;
+            }
+            let Some(rects) = ids
+                .iter()
+                .map(|id| plan.tiles.get(id).copied())
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            for (i, id) in ids.into_iter().enumerate() {
+                let Some(edge) = resize::gap_edge(&rects, i, start, cfg.gap) else {
+                    continue;
+                };
+                let r = self.snap.windows[&id].rect;
+                if contains(r, start) || r.w < 2. || r.h < 2. {
+                    continue;
+                }
+                let probe = (
+                    start.0.clamp(r.x + 1., r.x + r.w - 1.),
+                    start.1.clamp(r.y + 1., r.y + r.h - 1.),
+                );
+                let d = (start.0 - probe.0).hypot(start.1 - probe.1);
+                if d < distance && d <= cfg.gap + 3. {
+                    distance = d;
+                    closest = Some((
+                        Drag {
+                            start,
+                            source: (id, group, r),
+                            slots: Vec::new(),
+                            swap_allowed: false,
+                            gap_edge: Some(edge),
+                        },
+                        probe,
+                    ));
+                }
+            }
+        }
+        closest
+    }
+    pub fn begin_drag(&self, cfg: &Config, source: u64, start: Point) -> Option<Drag> {
         let slots = self
             .topology(cfg)
             .into_iter()
             .map(|(id, group)| (id, group, self.snap.windows[&id].rect))
             .collect::<Vec<_>>();
-        slots
+        // Do not infer a drag source from overlap: the window above this tile
+        // could be a float, a dialog, or an excluded app.
+        let source = *slots
             .iter()
-            .any(|(_, group, r)| {
-                contains(*r, start)
-                    && start.1 - r.y <= 60.
-                    && slots
-                        .iter()
-                        .filter(|(_, g, _)| g.display == group.display)
-                        .count()
-                        > 1
-            })
-            .then_some(Drag { start, slots })
+            .find(|(id, _, r)| *id == source && interaction_start(cfg, *r, start))?;
+        let resize = cfg.resize_tiles && near_resize_edge(source.2, start);
+        let swap_allowed = cfg.drag_swap
+            && !resize
+            && start.1 - source.2.y <= 60.
+            && slots.iter().any(|(id, g, r)| {
+                *id != source.0 && g.display == source.1.display && *r != source.2
+            });
+        (resize || swap_allowed).then_some(Drag {
+            start,
+            source,
+            slots,
+            swap_allowed,
+            gap_edge: None,
+        })
+    }
+
+    // None is a move/click, Some(false) requests a snap back, and Some(true)
+    // requests reflow with the divider adjusted.
+    pub fn resize_drop(&mut self, cfg: &Config, drag: &Drag, end: Point) -> Option<bool> {
+        if !cfg.resize_tiles {
+            return None;
+        }
+        let (id, group, before) = drag.source;
+        let w = self.snap.windows.get(&id)?;
+        if !w.visible || !Self::managed(cfg, w) || self.is_floating(id) || self.group(w) != group {
+            return None;
+        }
+        let actual = w.rect;
+        let changed_x = (actual.w - before.w).abs() > 4.;
+        let changed_y = (actual.h - before.h).abs() > 4.;
+        if drag.gap_edge.is_none() && !changed_x && !changed_y {
+            return None;
+        }
+        if drag.gap_edge.is_none() && !near_resize_edge(before, drag.start) {
+            return Some(false);
+        }
+        let layout = self.layout(group, cfg);
+        if layout == Layout::Stacked {
+            return Some(false);
+        }
+        let plan = self.plan(cfg);
+        let Some(&area) = plan.groups.get(&group) else {
+            return Some(false);
+        };
+        let windows = self.groups(cfg).remove(&group).unwrap_or_default();
+        let Some(index) = windows.iter().position(|wid| *wid == id) else {
+            return Some(false);
+        };
+        let mut adjusted = windows
+            .iter()
+            .filter_map(|id| plan.tiles.get(id).copied())
+            .collect::<Vec<_>>();
+        if adjusted.len() != windows.len() {
+            return Some(false);
+        }
+        let mut applied = false;
+        if let Some((horizontal, trailing)) = drag.gap_edge {
+            let delta = if horizontal {
+                end.0 - drag.start.0
+            } else {
+                end.1 - drag.start.1
+            };
+            if delta.abs() > 4.
+                && resize::gap_edge(&adjusted, index, drag.start, cfg.gap) == drag.gap_edge
+            {
+                applied =
+                    resize::adjust_edge(&mut adjusted, index, horizontal, trailing, delta, cfg.gap);
+            }
+        } else {
+            for (horizontal, changed, lower, upper, start, low_delta, high_delta) in [
+                (
+                    true,
+                    changed_x,
+                    before.x,
+                    before.x + before.w,
+                    drag.start.0,
+                    actual.x - before.x,
+                    actual.x + actual.w - before.x - before.w,
+                ),
+                (
+                    false,
+                    changed_y,
+                    before.y,
+                    before.y + before.h,
+                    drag.start.1,
+                    actual.y - before.y,
+                    actual.y + actual.h - before.y - before.h,
+                ),
+            ] {
+                if !changed {
+                    continue;
+                }
+                let trailing = (start - upper).abs() < (start - lower).abs();
+                let delta = if trailing { high_delta } else { low_delta };
+                if delta.abs() > 4. {
+                    applied |= resize::adjust_edge(
+                        &mut adjusted,
+                        index,
+                        horizontal,
+                        trailing,
+                        delta,
+                        cfg.gap,
+                    );
+                }
+            }
+        }
+        if applied {
+            let base = layout::tiles(
+                area,
+                windows.len(),
+                layout,
+                cfg.grid.get(&windows.len().to_string()).map(Vec::as_slice),
+                cfg.gap,
+            );
+            // Sizing is already scoped to the display, exact window order and base rects.
+            // Promoting the default group would move it to a different slot on this display.
+            self.sizing.insert(
+                group,
+                TileSizing {
+                    windows,
+                    base,
+                    adjusted,
+                },
+            );
+        }
+        if drag.gap_edge.is_some() && !applied && !changed_x && !changed_y {
+            None
+        } else {
+            Some(applied)
+        }
     }
 
     pub fn swap_drop(&mut self, cfg: &Config, drag: Drag, end: Point) -> bool {
+        if !drag.swap_allowed {
+            return false;
+        }
         let dx = end.0 - drag.start.0;
         let dy = end.1 - drag.start.1;
         if dx.hypot(dy) < 18. {
@@ -178,33 +446,21 @@ impl Model {
                     && !self.members[&id].floating
             })
         };
-        let source = drag
-            .slots
-            .iter()
-            .filter_map(|&(id, group, r)| {
-                if !contains(r, drag.start) || drag.start.1 - r.y > 60. {
-                    return None;
-                }
-                let w = current(id, group)?;
-                let x = w.rect.x - r.x;
-                let y = w.rect.y - r.y;
-                let error = (x - dx).hypot(y - dy);
-                // The Accessibility frame must have translated along the mouse drag,
-                // not merely changed size or been repositioned by another layout.
-                if x.hypot(y) < 16.
-                    || x * dx + y * dy <= 0.
-                    || error > dx.hypot(dy) * 0.65 + 14.
-                    || (w.rect.w - r.w).abs() > 8.
-                    || (w.rect.h - r.h).abs() > 8.
-                {
-                    return None;
-                }
-                Some((id, group, error, r))
-            })
-            .min_by(|a, b| a.2.total_cmp(&b.2));
-        let Some((from, group, _, source_rect)) = source else {
+        let (from, group, source_rect) = drag.source;
+        let Some(w) = current(from, group) else {
             return false;
         };
+        let x = w.rect.x - source_rect.x;
+        let y = w.rect.y - source_rect.y;
+        // The confirmed source must translate along the gesture, not resize.
+        if x.hypot(y) < 16.
+            || x * dx + y * dy <= 0.
+            || (x - dx).hypot(y - dy) > dx.hypot(dy) * 0.65 + 14.
+            || (w.rect.w - source_rect.w).abs() > 8.
+            || (w.rect.h - source_rect.h).abs() > 8.
+        {
+            return false;
+        }
         let target = drag
             .slots
             .iter()
@@ -223,6 +479,19 @@ impl Model {
         true
     }
 
+    pub fn group_has_overlap(&self, cfg: &Config, group: Group) -> bool {
+        let Some(ids) = self.groups(cfg).remove(&group) else {
+            return false;
+        };
+        ids.iter().enumerate().any(|(i, id)| {
+            let a = self.snap.windows[id].rect;
+            ids[i + 1..].iter().any(|other| {
+                let b = self.snap.windows[other].rect;
+                (a.x + a.w).min(b.x + b.w) - a.x.max(b.x) > 4.
+                    && (a.y + a.h).min(b.y + b.h) - a.y.max(b.y) > 4.
+            })
+        })
+    }
     fn swap_slots(&mut self, from: u64, to: u64) {
         let a = self.order.iter().position(|id| *id == from).unwrap();
         let b = self.order.iter().position(|id| *id == to).unwrap();
@@ -233,14 +502,24 @@ impl Model {
     }
     pub fn focus_after_close(&self, next: &Snapshot, cfg: &Config) -> Option<u64> {
         let closed = self.snap.windows.values().find(|w| {
-            w.focused && w.visible && Self::managed(cfg, w) && next.closed.contains(&w.id)
+            w.focused
+                && w.visible
+                && Self::managed(cfg, w)
+                && !self.members[&w.id].floating
+                && next.closed.contains(&w.id)
         })?;
         let candidates = || {
-            next.windows
-                .values()
-                .filter(|w| w.visible && Self::managed(cfg, w))
+            next.windows.values().filter(|w| {
+                w.visible
+                    && Self::managed(cfg, w)
+                    && !self.members.get(&w.id).is_some_and(|m| m.floating)
+            })
         };
-        if candidates().any(|w| w.focused) {
+        if next
+            .windows
+            .values()
+            .any(|w| w.visible && w.focused && Self::managed(cfg, w))
+        {
             return None;
         }
         let group = self.group(closed);
@@ -267,14 +546,9 @@ impl Model {
     pub fn update(&mut self, snap: Snapshot, cfg: &Config) -> bool {
         let before = self.topology(cfg);
         let before_screens = std::mem::take(&mut self.snap.screens);
-        self.members.retain(|id, m| {
-            m.missed = if snap.windows.contains_key(id) {
-                0
-            } else {
-                m.missed.saturating_add(1)
-            };
-            m.missed < 12
-        });
+        // Apps can omit all AX windows on an inactive Space indefinitely.
+        // Only a confirmed close or app exit invalidates a session identity.
+        self.members.retain(|id, _| !snap.closed.contains(id));
         self.order.retain(|id| self.members.contains_key(id));
         for &id in snap.windows.keys() {
             if let std::collections::btree_map::Entry::Vacant(e) = self.members.entry(id) {
@@ -338,7 +612,15 @@ impl Model {
             .collect::<BTreeSet<_>>();
         self.layouts.retain(|id, _| groups.contains(id));
         self.before_stack.retain(|id, _| groups.contains(id));
+        self.sizing.retain(|group, _| groups.contains(&group.id));
+        self.labels.retain(|id, _| groups.contains(id));
+        self.recent.retain(|_, id| self.members.contains_key(id));
         self.snap = snap;
+        if let Some(window) = self.snap.windows.values().find(|w| {
+            w.visible && w.focused && Self::managed(cfg, w) && !self.members[&w.id].floating
+        }) {
+            self.recent.insert(self.group(window), window.id);
+        }
         self.snap.screens != before_screens || self.topology(cfg) != before
     }
     fn managed(cfg: &Config, w: &Window) -> bool {
@@ -400,6 +682,11 @@ impl Model {
                     cfg.grid.get(&count.to_string()).map(Vec::as_slice),
                     cfg.gap,
                 );
+                let rects = self
+                    .sizing
+                    .get(&g)
+                    .filter(|s| s.windows == ids && s.base == rects)
+                    .map_or(rects, |s| s.adjusted.clone());
                 plan.groups.insert(g, area);
                 plan.tiles.extend(ids.into_iter().zip(rects));
             }
@@ -414,7 +701,8 @@ impl Model {
         let list = self.order.iter().filter_map(|id| {
             let w = self.snap.windows.get(id)?;
             if !w.visible || !Self::managed(cfg,w) { return None; }
-            let mut v = json!({"id":id,"bundle": w.bundle,"focused":w.focused,"floating":self.members[id].floating,"group":self.group(w),"rect":w.rect});
+            let floating = self.members[id].floating;
+            let mut v = json!({"id":id,"bundle": w.bundle,"focused":w.focused,"floating":floating,"group":(!floating).then(|| self.group(w)),"rect":w.rect});
             if titles { v["title"] = json!(w.title); }
             Some(v)
         }).collect::<Vec<_>>();
@@ -424,7 +712,7 @@ impl Model {
             .iter()
             .map(|(&id, rect)| json!({"id":id,"name":self.snap.screen_names.get(&id),"rect":rect}))
             .collect::<Vec<_>>();
-        json!({"paused":self.paused,"displays":displays,"windows":list,"groups":groups.into_iter().map(|(g,windows)|json!({"group":g,"layout":self.layout(g,cfg),"windows":windows})).collect::<Vec<_>>()})
+        json!({"paused":self.paused,"displays":displays,"windows":list,"groups":groups.into_iter().map(|(g,windows)|json!({"group":g,"layout":self.layout(g,cfg),"label":self.labels.get(&g.id),"windows":windows})).collect::<Vec<_>>()})
     }
     fn target(&self, cfg: &Config, id: Option<u64>) -> Result<&Window, String> {
         id.and_then(|id| self.snap.windows.get(&id))
@@ -511,10 +799,207 @@ impl Model {
             frame,
         })
     }
+    pub fn checkpoint(&self, cfg: &Config) -> Checkpoint {
+        let mut check = Checkpoint {
+            state: State {
+                slots: BTreeMap::new(),
+                order: Vec::new(),
+                layouts: self.layouts.clone(),
+                before_stack: self.before_stack.clone(),
+                labels: self.labels.clone(),
+                screens: self.snap.screens.clone(),
+                sizing: self.sizing.clone(),
+            },
+            float_frames: BTreeMap::new(),
+            next_group: self.next_group,
+        };
+        for id in &self.order {
+            let Some(w) = self
+                .snap
+                .windows
+                .get(id)
+                .filter(|w| w.visible && Self::managed(cfg, w))
+            else {
+                continue;
+            };
+            let m = &self.members[id];
+            check.state.order.push(*id);
+            check.state.slots.insert(
+                *id,
+                Slot {
+                    group: m.group,
+                    display: w.screen,
+                    floating: m.floating,
+                    assigned: m.assigned,
+                },
+            );
+            if m.floating {
+                check.track_float(w);
+            }
+        }
+        check
+    }
+    pub fn restore_checkpoint(
+        &mut self,
+        cfg: &Config,
+        check: &Checkpoint,
+    ) -> (usize, Vec<(u64, Rect)>) {
+        let mut restored = BTreeSet::new();
+        let mut groups = BTreeSet::new();
+        let mut floats = Vec::new();
+        for (&id, slot) in &check.state.slots {
+            if !self
+                .snap
+                .windows
+                .get(&id)
+                .is_some_and(|w| w.visible && w.screen == slot.display && Self::managed(cfg, w))
+            {
+                continue;
+            }
+            let Some(member) = self.members.get_mut(&id) else {
+                continue;
+            };
+            groups.extend([member.group, slot.group]);
+            if slot.floating
+                && !member.floating
+                && let Some(rect) = check.float_frames.get(&id)
+            {
+                floats.push((id, *rect));
+            }
+            member.group = slot.group;
+            member.floating = slot.floating;
+            member.assigned = slot.assigned;
+            restored.insert(id);
+        }
+        let mut order = check
+            .state
+            .order
+            .iter()
+            .copied()
+            .filter(|id| restored.contains(id));
+        for id in self.order.iter_mut().filter(|id| restored.contains(id)) {
+            if let Some(wanted) = order.next() {
+                *id = wanted;
+            }
+        }
+        for id in groups {
+            if let Some(value) = check.state.layouts.get(&id) {
+                self.layouts.insert(id, *value);
+            } else {
+                self.layouts.remove(&id);
+            }
+            if let Some(value) = check.state.before_stack.get(&id) {
+                self.before_stack.insert(id, *value);
+            } else {
+                self.before_stack.remove(&id);
+            }
+            if let Some(value) = check.state.labels.get(&id) {
+                self.labels.insert(id, value.clone());
+            } else {
+                self.labels.remove(&id);
+            }
+        }
+        let touched_displays = restored
+            .iter()
+            .map(|id| self.snap.windows[id].screen)
+            .collect::<BTreeSet<_>>();
+        self.sizing
+            .retain(|group, _| !touched_displays.contains(&group.display));
+        self.sizing.extend(
+            check
+                .state
+                .sizing
+                .iter()
+                .filter(|(group, _)| touched_displays.contains(&group.display))
+                .map(|(group, sizing)| (*group, sizing.clone())),
+        );
+        self.next_group = self.next_group.max(check.next_group);
+        (check.state.slots.len() - restored.len(), floats)
+    }
+    pub fn draft_grouping(
+        &self,
+        cfg: &Config,
+        changes: &[GroupChange],
+    ) -> Result<(Checkpoint, Vec<Mark>, usize), String> {
+        if !(1..=24).contains(&changes.len()) {
+            return Err("provide 1–24 groups".into());
+        }
+        let mut draft = self.clone();
+        let named: BTreeMap<_, _> = self
+            .groups(cfg)
+            .keys()
+            .filter_map(|g| {
+                self.labels
+                    .get(&g.id)
+                    .map(|label| ((g.display, label.name.to_lowercase()), g.id))
+            })
+            .collect();
+        let mut windows = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        for change in changes {
+            let name = change.name.trim();
+            if name.is_empty() || name.chars().count() > 36 || name.chars().any(char::is_control) {
+                return Err("use group names of 1–36 printable characters".into());
+            }
+            let first = *change
+                .windows
+                .first()
+                .ok_or("each group needs at least one window ID")?;
+            let display = self.target(cfg, Some(first))?.screen;
+            if !names.insert((display, name.to_lowercase())) {
+                return Err(format!(
+                    "group {name:?} was listed twice on the same display"
+                ));
+            }
+            for &id in &change.windows {
+                if !windows.insert(id) || windows.len() > 250 {
+                    return Err("list each window once (up to 250 windows per plan)".into());
+                }
+                if self.target(cfg, Some(id))?.screen != display {
+                    return Err(format!(
+                        "group {name:?} spans displays; grouping does not move windows across monitors or desktops"
+                    ));
+                }
+            }
+            let existing = named.get(&(display, name.to_lowercase())).copied();
+            let id = existing.unwrap_or_else(|| draft.fresh_group());
+            for &window in &change.windows {
+                draft.assign(window, id);
+                draft.members.get_mut(&window).unwrap().floating = false;
+            }
+            let group = Group { display, id };
+            draft.command(
+                cfg,
+                Command::NameGroup {
+                    name: name.into(),
+                    key: change.key.clone(),
+                    group: Some(group),
+                    window: None,
+                },
+            )?;
+            if let Some(layout) = change.layout {
+                draft.set_layout(cfg, first, layout)?;
+            }
+        }
+        let marks = draft
+            .picker_groups(cfg)
+            .into_iter()
+            .enumerate()
+            .map(|(i, g)| Mark {
+                display: g.group.display,
+                frame: g.frame,
+                label: g
+                    .label
+                    .map_or_else(|| format!("Group {}", i + 1), |label| label.name),
+                layout: draft.layout(g.group, cfg),
+                windows: g.windows.len(),
+            })
+            .collect();
+        Ok((draft.checkpoint(cfg), marks, windows.len()))
+    }
     fn assign(&mut self, id: u64, group: u64) {
         let member = self.members.get_mut(&id).unwrap();
         member.group = group;
-        member.floating = false;
         self.order.retain(|i| *i != id);
         self.order.push(id);
     }
@@ -522,12 +1007,58 @@ impl Model {
         self.next_group += 1;
         self.next_group
     }
-    fn set_layout(&mut self, cfg: &Config, id: u64, layout: Layout) -> Result<Effect, String> {
-        if self.members[&id].floating {
-            return Err("tile the window before setting its group layout".into());
+    pub fn picker_groups(&self, cfg: &Config) -> Vec<PickerGroup> {
+        let plan = self.plan(cfg);
+        self.groups(cfg)
+            .into_iter()
+            .filter_map(|(group, ids)| {
+                let frame = *plan.groups.get(&group)?;
+                let recent = self
+                    .recent
+                    .get(&group)
+                    .copied()
+                    .filter(|id| ids.contains(id));
+                let windows = ids
+                    .into_iter()
+                    .map(|id| {
+                        let w = &self.snap.windows[&id];
+                        let title = if w.title.is_empty() {
+                            w.bundle.rsplit('.').next().unwrap_or(&w.bundle)
+                        } else {
+                            &w.title
+                        };
+                        PickerWindow {
+                            id,
+                            rect: w.rect,
+                            title: title.chars().filter(|c| !c.is_control()).take(45).collect(),
+                        }
+                    })
+                    .collect();
+                Some(PickerGroup {
+                    group,
+                    frame,
+                    label: self.labels.get(&group.id).cloned(),
+                    stacked: self.layout(group, cfg) == Layout::Stacked,
+                    windows,
+                    recent,
+                })
+            })
+            .collect()
+    }
+    pub fn restore_float_state(&mut self, id: u64, floating: bool, group: u64) {
+        if let Some(member) = self.members.get_mut(&id) {
+            member.floating = floating;
+            member.group = group;
         }
-        let group = self.group(&self.snap.windows[&id]);
-        let previous = self.layout(group, cfg);
+    }
+    pub fn focused_group(&self, cfg: &Config) -> Result<Group, String> {
+        let w = self.target(cfg, None)?;
+        if self.members[&w.id].floating {
+            return Err("focus a tiled group member first".into());
+        }
+        Ok(self.group(w))
+    }
+    fn promote_group(&mut self, cfg: &Config, group: Group) -> u64 {
         // The default group is scoped by the visible display, not shared across Spaces.
         // Promote the current visible membership before giving it a persistent session override.
         let mut layout_key = group.id;
@@ -543,7 +1074,25 @@ impl Model {
             for id in focused_group {
                 self.members.get_mut(&id).unwrap().group = layout_key;
             }
+            if let Some(id) = self.recent.remove(&group) {
+                self.recent.insert(
+                    Group {
+                        id: layout_key,
+                        ..group
+                    },
+                    id,
+                );
+            }
         }
+        layout_key
+    }
+    fn set_layout(&mut self, cfg: &Config, id: u64, layout: Layout) -> Result<Effect, String> {
+        if self.members[&id].floating {
+            return Err("tile the window before setting its group layout".into());
+        }
+        let group = self.group(&self.snap.windows[&id]);
+        let previous = self.layout(group, cfg);
+        let layout_key = self.promote_group(cfg, group);
         if layout == Layout::Stacked {
             if previous != Layout::Stacked {
                 self.before_stack.insert(layout_key, previous);
@@ -562,11 +1111,102 @@ impl Model {
                 Ok(if paused { Effect::None } else { Effect::Retile })
             }
             Retile => Ok(Effect::Retile),
+            NameGroup {
+                name,
+                key,
+                group,
+                window,
+            } => {
+                if group.is_some() && window.is_some() {
+                    return Err("pick a group or a window, not both".into());
+                }
+                let group = match (group, window) {
+                    (Some(group), _) => group,
+                    (_, Some(id)) => {
+                        let w = self.target(cfg, Some(id))?;
+                        if self.members[&id].floating {
+                            return Err("select a tiled group member".into());
+                        }
+                        self.group(w)
+                    }
+                    _ => self.focused_group(cfg)?,
+                };
+                if !self.groups(cfg).contains_key(&group) {
+                    return Err("group is no longer visible".into());
+                }
+                let name = name.trim();
+                if name.is_empty()
+                    || name.chars().count() > 36
+                    || name.chars().any(char::is_control)
+                {
+                    return Err("use a name of 1–36 printable characters".into());
+                }
+                let reserved = cfg
+                    .bindings(true)?
+                    .into_iter()
+                    .filter(|(_, _, mods)| *mods == 0)
+                    .map(|(_, key, _)| key)
+                    .collect::<BTreeSet<_>>();
+                let available = |letter: char| {
+                    letter.is_ascii_lowercase()
+                        && !self
+                            .labels
+                            .iter()
+                            .any(|(id, tag)| *id != group.id && tag.key == letter)
+                        && crate::config::key(&letter.to_string())
+                            .is_ok_and(|(code, _)| !reserved.contains(&code))
+                };
+                let key = if let Some(key) =
+                    key.as_deref().map(str::trim).filter(|key| !key.is_empty())
+                {
+                    let mut chars = key.chars();
+                    let letter = chars.next().unwrap_or_default().to_ascii_lowercase();
+                    if chars.next().is_some() || !available(letter) {
+                        return Err("choose an unused letter that isn't a prefix shortcut".into());
+                    }
+                    letter
+                } else {
+                    self.labels
+                        .get(&group.id)
+                        .map(|label| label.key)
+                        .filter(|key| available(*key))
+                        .or_else(|| {
+                            name.chars()
+                                .map(|c| c.to_ascii_lowercase())
+                                .chain('a'..='z')
+                                .find(|c| available(*c))
+                        })
+                        .ok_or("no free picker letters")?
+                };
+                let id = self.promote_group(cfg, group);
+                self.labels.insert(
+                    id,
+                    GroupLabel {
+                        name: name.into(),
+                        key,
+                    },
+                );
+                Ok(Effect::None)
+            }
             SendToDisplay {
                 window,
                 display,
                 target,
             } => self.move_to_display(cfg, window, display, target.as_deref()),
+            SendToSpace { desktop, window } => {
+                if !cfg.experimental_space_send {
+                    return Err("Enable experimental_space_send in the config first".into());
+                }
+                if !(1..=9).contains(&desktop) {
+                    return Err("desktop must be 1–9".into());
+                }
+                let w = self.target(cfg, window)?;
+                Ok(Effect::MoveToSpace {
+                    id: w.id,
+                    desktop,
+                    display: w.screen,
+                })
+            }
             FocusWindow { window } => Ok(Effect::Focus(self.target(cfg, Some(window))?.id)),
             FocusDirection { direction, window } => {
                 let w = self.target(cfg, window)?;
@@ -589,7 +1229,12 @@ impl Model {
                     .snap
                     .windows
                     .values()
-                    .filter(|c| c.id != w.id && c.visible && Self::managed(cfg, c))
+                    .filter(|c| {
+                        c.id != w.id
+                            && c.visible
+                            && Self::managed(cfg, c)
+                            && !self.members[&c.id].floating
+                    })
                     .map(|c| (c.id, c.rect));
                 Ok(layout::neighbor(w.rect, candidates, direction)
                     .map_or(Effect::None, Effect::Focus))
@@ -616,16 +1261,16 @@ impl Model {
             SendToGroup { direction, window } => {
                 let w = self.target(cfg, window)?;
                 let id = w.id;
+                if self.members[&id].floating {
+                    return Err("tile the floating window before moving it to a group".into());
+                }
                 let group = self.group(w);
                 let plan = self.plan(cfg);
-                let from = if self.members[&id].floating {
-                    w.rect
-                } else {
-                    plan.groups.get(&group).copied().unwrap_or(w.rect)
-                };
-                let candidates = plan.groups.into_iter().filter(|(g, _)| {
-                    (self.members[&id].floating || *g != group) && g.display == group.display
-                });
+                let from = plan.groups.get(&group).copied().unwrap_or(w.rect);
+                let candidates = plan
+                    .groups
+                    .into_iter()
+                    .filter(|(g, _)| *g != group && g.display == group.display);
                 let Some(to) = layout::neighbor(from, candidates, direction) else {
                     return Ok(Effect::None);
                 };
@@ -634,10 +1279,13 @@ impl Model {
             }
             SendToGroupId { group, window } => {
                 let w = self.target(cfg, window)?;
+                if self.members[&w.id].floating {
+                    return Err("tile the floating window before moving it to a group".into());
+                }
                 if w.screen != group.display || !self.groups(cfg).contains_key(&group) {
                     return Err("group is not visible on the target window’s display".into());
                 }
-                if self.group(w) == group && !self.members[&w.id].floating {
+                if self.group(w) == group {
                     return Ok(Effect::None);
                 }
                 self.assign(w.id, group.id);
@@ -646,7 +1294,10 @@ impl Model {
             NewGroup { window } => {
                 let w = self.target(cfg, window)?;
                 let id = w.id;
-                if !self.members[&id].floating && self.groups(cfg)[&self.group(w)].len() < 2 {
+                if self.members[&id].floating {
+                    return Err("tile the floating window before creating a group".into());
+                }
+                if self.groups(cfg)[&self.group(w)].len() < 2 {
                     return Ok(Effect::None);
                 }
                 let group = self.fresh_group();
@@ -654,18 +1305,26 @@ impl Model {
                 Ok(Effect::Retile)
             }
             ToggleFloat { window } => {
-                let id = self.target(cfg, window)?.id;
+                let w = self.target(cfg, window)?;
+                let (id, refocus) = (w.id, w.focused);
                 let member = self.members.get_mut(&id).unwrap();
-                member.floating = !member.floating;
-                if !member.floating
+                let previous_group = member.group;
+                let floating = !member.floating;
+                member.floating = floating;
+                if !floating
                     && !self
                         .groups(cfg)
-                        .iter()
-                        .any(|(_, ids)| ids.contains(&id) && ids.len() > 1)
+                        .values()
+                        .any(|ids| ids.contains(&id) && ids.len() > 1)
                 {
                     self.members.get_mut(&id).unwrap().group = 0;
                 }
-                Ok(Effect::Retile)
+                Ok(Effect::FloatChanged {
+                    id,
+                    floating,
+                    previous_group,
+                    refocus,
+                })
             }
             SetLayout { layout, window } => {
                 self.set_layout(cfg, self.target(cfg, window)?.id, layout)
@@ -776,6 +1435,34 @@ mod tests {
         );
         let tiles = model.frames(&cfg);
         assert_eq!(tiles[&1], tiles[&2]);
+        let name_group = |key: &str| Command::NameGroup {
+            name: "Terminals".into(),
+            key: Some(key.into()),
+            group: None,
+            window: Some(1),
+        };
+        assert!(model.command(&cfg, name_group("g")).is_err());
+        model.command(&cfg, name_group("t")).unwrap();
+        let groups = model.picker_groups(&cfg);
+        assert_eq!(groups[0].label.as_ref().unwrap().key, 't');
+        assert_eq!(groups[0].recent, Some(1));
+        assert_eq!(model.frames(&cfg), tiles);
+        let send_to_desktop = |desktop| Command::SendToSpace {
+            desktop,
+            window: Some(1),
+        };
+        assert!(model.command(&cfg, send_to_desktop(3)).is_err());
+        let mut beta = cfg.clone();
+        beta.experimental_space_send = true;
+        assert!(model.command(&beta, send_to_desktop(10)).is_err());
+        assert!(matches!(
+            model.command(&beta, send_to_desktop(3)).unwrap(),
+            Effect::MoveToSpace {
+                id: 1,
+                desktop: 3,
+                display: 1
+            }
+        ));
         assert!(matches!(
             model
                 .command(
@@ -834,6 +1521,356 @@ mod tests {
         );
     }
     #[test]
+    fn inactive_desktop_preserves_stack_membership_order_and_name() {
+        let cfg = Config::default();
+        let mut model = Model::default();
+        let r = Rect {
+            x: 0.,
+            y: 0.,
+            w: 1200.,
+            h: 800.,
+        };
+        let snap = |list: &[u64]| Snapshot {
+            screens: [(2, r)].into(),
+            windows: list
+                .iter()
+                .copied()
+                .map(|id| {
+                    (
+                        id,
+                        Window {
+                            id,
+                            screen: 2,
+                            rect: r,
+                            bundle: "test.app".into(),
+                            title: String::new(),
+                            visible: true,
+                            focused: id == list[0],
+                            eligible: true,
+                        },
+                    )
+                })
+                .collect(),
+            ..Snapshot::default()
+        };
+        model.update(snap(&[1, 2]), &cfg);
+        model
+            .command(&cfg, Command::ToggleStack { window: Some(1) })
+            .unwrap();
+        model
+            .command(
+                &cfg,
+                Command::NameGroup {
+                    name: "Work".into(),
+                    key: Some("w".into()),
+                    group: None,
+                    window: Some(1),
+                },
+            )
+            .unwrap();
+        let id = model.group(&model.snap.windows[&1]);
+        for _ in 0..40 {
+            model.update(snap(&[3, 4]), &cfg);
+        }
+        model
+            .command(
+                &cfg,
+                Command::SetLayout {
+                    layout: Layout::Vertical,
+                    window: Some(3),
+                },
+            )
+            .unwrap();
+        model.update(snap(&[2, 1]), &cfg);
+        let groups = model.picker_groups(&cfg);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].group, id);
+        assert!(groups[0].stacked);
+        assert_eq!(groups[0].label.as_ref().unwrap().name, "Work");
+        assert_eq!(
+            groups[0].windows.iter().map(|w| w.id).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+        let mut close = snap(&[3, 4]);
+        close.closed.extend([1, 2]);
+        model.update(close, &cfg);
+        assert!(!model.labels.contains_key(&id.id));
+        assert!(!model.layouts.contains_key(&id.id));
+        assert!(!model.members.contains_key(&1));
+    }
+    #[test]
+    fn manual_resize_reflows_a_divider_and_can_be_undone() {
+        let mut model = Model::default();
+        let cfg = Config::default();
+        let r = Rect {
+            x: 0.,
+            y: 0.,
+            w: 900.,
+            h: 600.,
+        };
+        model.update(
+            Snapshot {
+                screens: [(1, r)].into(),
+                windows: (1..=2)
+                    .map(|id| {
+                        (
+                            id,
+                            Window {
+                                id,
+                                screen: 1,
+                                rect: r,
+                                bundle: "test.app".into(),
+                                title: String::new(),
+                                visible: true,
+                                focused: id == 1,
+                                eligible: true,
+                            },
+                        )
+                    })
+                    .collect(),
+                ..Snapshot::default()
+            },
+            &cfg,
+        );
+        let baseline = model.frames(&cfg);
+        for (&id, &r) in &baseline {
+            model.snap.windows.get_mut(&id).unwrap().rect = r;
+        }
+        let before = model.checkpoint(&cfg);
+        let left = baseline[&1];
+        let drag = model
+            .begin_drag(&cfg, 1, (left.x + left.w - 2., left.y + 100.))
+            .unwrap();
+        assert!(
+            drag.preview((left.x + left.w + 100., left.y + 100.))
+                .is_none()
+        );
+        model.snap.windows.get_mut(&1).unwrap().rect.w += 90.;
+        assert_eq!(
+            model.resize_drop(&cfg, &drag, (left.x + left.w + 88., left.y + 100.)),
+            Some(true)
+        );
+        let after = model.frames(&cfg);
+        assert_eq!(after[&1].w, left.w + 90.);
+        assert_eq!(after[&2].x, baseline[&2].x + 90.);
+        assert_eq!(after[&2].x + after[&2].w, baseline[&2].x + baseline[&2].w);
+        model.restore_checkpoint(&cfg, &before);
+        assert_eq!(model.frames(&cfg), baseline);
+    }
+    #[test]
+    fn dragging_empty_gap_resizes_without_native_frame_changes_or_group_reordering() {
+        let cfg = Config {
+            gap: 20.,
+            ..Config::default()
+        };
+        let mut model = Model::default();
+        let r = Rect {
+            x: 0.,
+            y: 0.,
+            w: 1600.,
+            h: 800.,
+        };
+        model.update(
+            Snapshot {
+                screens: [(1, r)].into(),
+                windows: (1..=3)
+                    .map(|id| {
+                        (
+                            id,
+                            Window {
+                                id,
+                                screen: 1,
+                                rect: r,
+                                bundle: "test.app".into(),
+                                title: String::new(),
+                                visible: true,
+                                focused: id == 1,
+                                eligible: true,
+                            },
+                        )
+                    })
+                    .collect(),
+                ..Snapshot::default()
+            },
+            &cfg,
+        );
+        model
+            .command(&cfg, Command::NewGroup { window: Some(3) })
+            .unwrap();
+        let baseline = model.frames(&cfg);
+        for (&id, &r) in &baseline {
+            model.snap.windows.get_mut(&id).unwrap().rect = r;
+        }
+        let left = baseline[&1];
+        let start = (left.x + left.w + cfg.gap / 2., left.y + 100.);
+        assert!(model.might_drag_tile(&cfg, start));
+        assert!(model.gap_drag(&cfg, (left.x - 2., start.1)).is_none());
+        let (drag, probe) = model.gap_drag(&cfg, start).unwrap();
+        assert!(contains(baseline[&drag.source_id()], probe));
+        let before = model.checkpoint(&cfg);
+        assert_eq!(
+            model.resize_drop(&cfg, &drag, (start.0, start.1 + 70.)),
+            None
+        );
+        assert_eq!(
+            model.resize_drop(&cfg, &drag, (start.0 + 75., start.1)),
+            Some(true)
+        );
+        let after = model.frames(&cfg);
+        assert_eq!(after[&1].w, left.w + 75.);
+        assert_eq!(after[&2].x, baseline[&2].x + 75.);
+        assert_eq!(after[&2].x - after[&1].x - after[&1].w, cfg.gap);
+        assert_eq!(after[&3], baseline[&3]);
+        model.restore_checkpoint(&cfg, &before);
+        assert_eq!(model.frames(&cfg), baseline);
+    }
+    #[test]
+    fn grouping_draft_is_read_only_and_undo_restores_floating_state() {
+        let cfg = Config::default();
+        let mut model = Model::default();
+        let r = Rect {
+            x: 0.,
+            y: 0.,
+            w: 900.,
+            h: 600.,
+        };
+        model.update(
+            Snapshot {
+                screens: [(1, r)].into(),
+                windows: (1..=3)
+                    .map(|id| {
+                        (
+                            id,
+                            Window {
+                                id,
+                                screen: 1,
+                                rect: r,
+                                bundle: "test.app".into(),
+                                title: String::new(),
+                                visible: true,
+                                focused: id == 1,
+                                eligible: true,
+                            },
+                        )
+                    })
+                    .collect(),
+                ..Snapshot::default()
+            },
+            &cfg,
+        );
+        model
+            .command(&cfg, Command::ToggleFloat { window: Some(3) })
+            .unwrap();
+        let start = model.checkpoint(&cfg);
+        let change = |ids| GroupChange {
+            name: "Terminals".into(),
+            windows: ids,
+            layout: Some(Layout::Stacked),
+            key: Some("t".into()),
+        };
+        assert!(model.draft_grouping(&cfg, &[change(vec![1, 1])]).is_err());
+        let (proposed, marks, assigned) =
+            model.draft_grouping(&cfg, &[change(vec![1, 3])]).unwrap();
+        assert_eq!(model.checkpoint(&cfg).state, start.state);
+        assert_eq!(assigned, 2);
+        assert!(marks.iter().any(|mark| mark.label == "Terminals"
+            && mark.windows == 2
+            && mark.layout == Layout::Stacked));
+        assert_eq!(model.restore_checkpoint(&cfg, &proposed), (0, vec![]));
+        assert_eq!(model.frames(&cfg)[&1], model.frames(&cfg)[&3]);
+        assert!(!model.is_floating(3));
+        assert_eq!(model.restore_checkpoint(&cfg, &start), (0, vec![(3, r)]));
+        assert_eq!(model.checkpoint(&cfg).state, start.state);
+        model.snap.windows.remove(&3);
+        assert_eq!(model.restore_checkpoint(&cfg, &start), (1, vec![]));
+    }
+    #[test]
+    fn floating_window_cannot_start_an_overlap_swap_or_change_the_grid() {
+        let mut model = Model::default();
+        let cfg = Config::default();
+        let r = Rect {
+            x: 0.,
+            y: 0.,
+            w: 400.,
+            h: 300.,
+        };
+        let snap = |float_rect| {
+            let w = |id, rect| Window {
+                id,
+                screen: 1,
+                rect,
+                bundle: "test.app".into(),
+                title: String::new(),
+                visible: true,
+                eligible: true,
+                focused: id == 1,
+            };
+            Snapshot {
+                screens: [(1, Rect { w: 850., ..r })].into(),
+                windows: [
+                    (1, w(1, r)),
+                    (2, w(2, Rect { x: 420., ..r })),
+                    (3, w(3, float_rect)),
+                ]
+                .into(),
+                ..Snapshot::default()
+            }
+        };
+        model.update(snap(r), &cfg);
+        model
+            .command(&cfg, Command::ToggleFloat { window: Some(3) })
+            .unwrap();
+        let tiled = model.frames(&cfg);
+        assert_eq!(tiled.len(), 2);
+        assert!(model.might_drag_tile(&cfg, (40., 20.)));
+        assert!(model.begin_drag(&cfg, 3, (40., 20.)).is_none());
+        assert!(model.begin_drag(&cfg, 1, (40., 20.)).is_some());
+        assert!(!model.update(snap(Rect { x: 160., ..r }), &cfg));
+        assert_eq!(model.frames(&cfg), tiled);
+        assert!(matches!(
+            model
+                .command(
+                    &cfg,
+                    Command::FocusDirection {
+                        direction: Direction::Right,
+                        window: Some(1)
+                    }
+                )
+                .unwrap(),
+            Effect::Focus(2)
+        ));
+        assert!(
+            model
+                .command(&cfg, Command::NewGroup { window: Some(3) })
+                .is_err()
+        );
+        let status = model.status(&cfg, false);
+        let floated = status["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == 3)
+            .unwrap();
+        assert!(floated["group"].is_null());
+        model.snap.windows.get_mut(&1).unwrap().focused = false;
+        model.snap.windows.get_mut(&3).unwrap().focused = true;
+        let effect = model
+            .command(&cfg, Command::ToggleFloat { window: None })
+            .unwrap();
+        let Effect::FloatChanged {
+            id: 3,
+            floating: false,
+            refocus: true,
+            previous_group,
+        } = effect
+        else {
+            panic!("expected focused float to rejoin");
+        };
+        assert_eq!(model.frames(&cfg).len(), 3);
+        model.restore_float_state(3, true, previous_group);
+        assert_eq!(model.frames(&cfg), tiled);
+    }
+    #[test]
     fn drag_drop_exchanges_slots_and_rejects_resize() {
         let mut model = Model::default();
         let cfg = Config::default();
@@ -873,11 +1910,11 @@ mod tests {
             .command(&cfg, Command::NewGroup { window: Some(2) })
             .unwrap();
         let original = model.frames(&cfg);
-        let first = model.begin_drag(&cfg, (40., 20.)).unwrap();
+        let first = model.begin_drag(&cfg, 1, (40., 20.)).unwrap();
         assert_eq!(first.preview((50., 20.)), None);
         assert_eq!(first.preview((465., 20.)), Some(Rect { x: 420., ..r }));
         assert_eq!(first.preview((840., 20.)), None);
-        let second = model.begin_drag(&cfg, (40., 20.)).unwrap();
+        let second = model.begin_drag(&cfg, 1, (40., 20.)).unwrap();
         model.snap.windows.get_mut(&1).unwrap().rect = Rect {
             x: 425.,
             w: 500.,
