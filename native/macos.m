@@ -15,7 +15,6 @@ extern void pg_action(uint32_t id);
 extern void pg_space_cancel(void);
 extern uint32_t pg_space_desktop_count(uint32_t *current);
 extern void pg_group_named(uint32_t display, uint64_t group, const char *name, const char *key);
-extern void pg_grouping_choice(uint32_t action, uint64_t token);
 extern void pg_mouse(uint32_t phase, double x, double y);
 extern void pg_screen(uint32_t screen, PGRect rect, const char *name);
 extern void pg_closed(uint64_t id);
@@ -371,9 +370,20 @@ bool pg_place(uint64_t id, PGRect target) {
         if (!w) return false;
         CGRect current;
         CGRect desired = CGRectMake(target.x, target.y, target.w, target.h);
-        if (axFrame(w.ax, &current) && sameFrame(current, desired)) return true;
         CGPoint p = desired.origin;
         CGSize s = desired.size;
+        if (axFrame(w.ax, &current)) {
+            if (sameFrame(current, desired)) return true;
+            if (fabs(current.size.width - s.width) < 1. && fabs(current.size.height - s.height) < 1.) {
+                return setValue(w.ax, kAXPositionAttribute, kAXValueCGPointType, &p);
+            }
+            if (fabs(current.origin.x - p.x) < 1. && fabs(current.origin.y - p.y) < 1.) {
+                bool resized = setValue(w.ax, kAXSizeAttribute, kAXValueCGSizeType, &s);
+                // Some apps move themselves while resizing; correct that only if needed.
+                if (axFrame(w.ax, &current) && fabs(current.origin.x - p.x) < 1. && fabs(current.origin.y - p.y) < 1.) return resized;
+                return setValue(w.ax, kAXPositionAttribute, kAXValueCGPointType, &p) && resized;
+            }
+        }
         setValue(w.ax, kAXPositionAttribute, kAXValueCGPointType, &p);
         bool resized = setValue(w.ax, kAXSizeAttribute, kAXValueCGSizeType, &s);
         bool moved = setValue(w.ax, kAXPositionAttribute, kAXValueCGPointType, &p);
@@ -603,61 +613,6 @@ void pg_name_group_dialog(uint32_t display, uint64_t group, const char *name, co
     });
 }
 
-@interface PGGroupingCard : NSObject
-@property (strong) NSPanel *panel;
-@property uint64_t token;
-- (void)choose:(NSButton *)sender;
-@end
-@implementation PGGroupingCard
-- (void)choose:(NSButton *)sender {
-    uint32_t action = (uint32_t)sender.tag;
-    uint64_t token = self.token;
-    dispatch_async(dispatch_get_main_queue(), ^{ pg_grouping_choice(action,token); });
-}
-@end
-static PGGroupingCard *groupingCard;
-void pg_grouping_card_hide(void) {
-    [groupingCard.panel orderOut:nil];
-    groupingCard = nil;
-}
-void pg_grouping_card_show(uint64_t token, uint32_t state, const char *text) {
-    pg_grouping_card_hide();
-    PGGroupingCard *card = [PGGroupingCard new];
-    card.token = token;
-    NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
-    if (!screen) return;
-    NSRect visible = screen.visibleFrame;
-    NSRect frame = NSMakeRect(NSMaxX(visible)-382,NSMaxY(visible)-160,360,136);
-    NSPanel *panel = [[NSPanel alloc] initWithContentRect:frame
-        styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskNonactivatingPanel
-        backing:NSBackingStoreBuffered defer:NO];
-    panel.title = state == 0 ? @"Murmur — Layout Preview" : @"Murmur — Layout History";
-    panel.floatingPanel = YES;
-    panel.hidesOnDeactivate = NO;
-    panel.becomesKeyOnlyIfNeeded = YES;
-    panel.level = NSFloatingWindowLevel + 1;
-    panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace | NSWindowCollectionBehaviorIgnoresCycle;
-    NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0,0,360,136)];
-    NSTextField *message = [NSTextField wrappingLabelWithString:[NSString stringWithUTF8String:text] ?: @""];
-    message.frame = NSMakeRect(18,54,324,69);
-    NSButton *primary = [NSButton buttonWithTitle:(state == 0 ? @"Apply" : @"Undo") target:card action:@selector(choose:)];
-    NSButton *dismiss = [NSButton buttonWithTitle:(state == 0 ? @"Cancel" : @"Done") target:card action:@selector(choose:)];
-    primary.tag = state == 0 ? 1 : 3;
-    dismiss.tag = state == 0 ? 2 : 4;
-    primary.keyEquivalent = @"\r";
-    dismiss.keyEquivalent = @"\x1b";
-    primary.frame = NSMakeRect(250,12,92,31);
-    dismiss.frame = NSMakeRect(152,12,92,31);
-    [view addSubview:message];
-    if (state < 2) [view addSubview:primary];
-    else dismiss.frame = primary.frame;
-    [view addSubview:dismiss];
-    panel.contentView = view;
-    card.panel = panel;
-    groupingCard = card;
-    [panel orderFrontRegardless];
-}
-
 @interface PGToastPanel : NSPanel
 @end
 @implementation PGToastPanel
@@ -665,25 +620,34 @@ void pg_grouping_card_show(uint64_t token, uint32_t state, const char *text) {
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
-// Transient HUD; never activates the app, participates in tiling, or catches clicks.
-void pg_space_feedback(const char *text, bool ok) {
-    static NSPanel *feedback;
-    [feedback orderOut:nil];
-    feedback = nil;
-    NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+// Click-through HUD shared by desktop sends and grouping previews/toasts.
+static NSPanel *spaceFeedback;
+static NSPanel *groupingFeedback;
+static void hideHUD(NSPanel *__strong *slot) {
+    [*slot orderOut:nil];
+    *slot = nil;
+}
+static void showHUD(NSPanel *__strong *slot, const char *text, uint32_t display, bool grouping, bool preview, bool ok) {
+    hideHUD(slot);
+    NSScreen *screen = nil;
+    for (NSScreen *candidate in NSScreen.screens) {
+        if (screenID(candidate) == display) { screen = candidate; break; }
+    }
+    if (!screen) screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
     NSString *message = [NSString stringWithUTF8String:text];
     if (!screen || !message.length) return;
     NSRect visible = screen.visibleFrame;
     NSFont *font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
     CGFloat textWidth = ceil([message sizeWithAttributes:@{NSFontAttributeName:font}].width);
-    CGFloat width = MIN(MIN(420, NSWidth(visible)-32), textWidth+58);
+    CGFloat width = MIN(MIN(grouping ? 680 : 420, NSWidth(visible)-32), textWidth+58);
     if (width <= 58) return;
     NSTextField *label = [NSTextField wrappingLabelWithString:message];
     label.font = font;
     label.textColor = NSColor.labelColor;
     CGFloat labelHeight = ceil([label.cell cellSizeForBounds:NSMakeRect(0,0,width-58,1000)].height);
     CGFloat height = MAX(20,labelHeight) + 24;
-    NSRect frame = NSMakeRect(NSMaxX(visible)-width-16,NSMaxY(visible)-height-16,width,height);
+    NSRect frame = NSMakeRect(grouping ? NSMidX(visible)-width/2 : NSMaxX(visible)-width-16,
+                              grouping ? NSMinY(visible)+18 : NSMaxY(visible)-height-16,width,height);
     NSPanel *panel = [[PGToastPanel alloc] initWithContentRect:frame
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
@@ -705,22 +669,30 @@ void pg_space_feedback(const char *text, bool ok) {
     hud.layer.masksToBounds = YES;
     panel.contentView = hud;
 
-    NSImage *symbol = [NSImage imageWithSystemSymbolName:(ok ? @"checkmark.circle.fill" : @"exclamationmark.triangle.fill")
-        accessibilityDescription:(ok ? @"Success" : @"Error")];
+    NSImage *symbol = [NSImage imageWithSystemSymbolName:(preview ? @"rectangle.split.2x1" : ok ? @"checkmark.circle.fill" : @"exclamationmark.triangle.fill")
+        accessibilityDescription:(preview ? @"Layout preview" : ok ? @"Success" : @"Error")];
     NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(14,(height-20)/2,20,20)];
     icon.image = symbol;
-    icon.contentTintColor = ok ? NSColor.systemGreenColor : NSColor.systemOrangeColor;
+    icon.contentTintColor = preview ? NSColor.labelColor : ok ? NSColor.systemGreenColor : NSColor.systemOrangeColor;
     label.frame = NSMakeRect(44,(height-labelHeight)/2,width-58,labelHeight);
     [hud addSubview:icon];
     [hud addSubview:label];
-    feedback = panel;
+    *slot = panel;
     [panel orderFrontRegardless];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (ok ? 3 : 5) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (feedback == panel) {
-            [panel orderOut:nil];
-            feedback = nil;
-        }
-    });
+    if (!preview) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (ok ? 3 : 5) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            if (*slot == panel) hideHUD(slot);
+        });
+    }
+}
+void pg_space_feedback(const char *text, bool ok) {
+    showHUD(&spaceFeedback, text, 0, NO, NO, ok);
+}
+void pg_grouping_feedback(const char *text, uint32_t display, bool preview, bool ok) {
+    showHUD(&groupingFeedback, text, display, YES, preview, ok);
+}
+void pg_grouping_feedback_hide(void) {
+    hideHUD(&groupingFeedback);
 }
 
 // State values mirror Rust's MenuState enum.
@@ -939,6 +911,7 @@ static void showGuide(void) {
     [layout addItem:NSMenuItem.separatorItem];
     [self addCommand:@"Name Focused Group…" tag:34 to:layout];
     [self addCommand:@"Move to New Group" tag:13 to:layout];
+    [self addCommand:@"Reset Groups on This Desktop" tag:36 to:layout];
     [menu addItemWithTitle:layout.title action:NULL keyEquivalent:@""].submenu = layout;
     [self addCommand:@"Undo Layout Change" tag:35 to:menu];
     [menu addItem:NSMenuItem.separatorItem];

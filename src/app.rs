@@ -41,8 +41,8 @@ unsafe extern "C" {
     fn pg_picker_clear();
     fn pg_picker_mark(display: u32, rect: Rect, label: *const c_char, right: bool);
     fn pg_picker_show();
-    fn pg_grouping_card_show(token: u64, state: u32, text: *const c_char);
-    fn pg_grouping_card_hide();
+    fn pg_grouping_feedback(text: *const c_char, display: u32, preview: bool, ok: bool);
+    fn pg_grouping_feedback_hide();
     fn pg_name_group_dialog(display: u32, group: u64, name: *const c_char, key: *const c_char);
     fn pg_space_start(id: u64, desktop: u32, display: u32) -> *const c_char;
 }
@@ -63,6 +63,9 @@ enum MenuState {
     Prefix = 3,
 }
 
+const PREVIEW_APPLY: u32 = 203;
+const PREVIEW_CANCEL: u32 = 204;
+
 struct MouseDrag {
     drag: Drag,
     started: Instant,
@@ -73,6 +76,7 @@ struct MouseDrag {
 struct ResizeVerify {
     due: Instant,
     group: Group,
+    group_gap: bool,
     action: u64,
     state: State,
 }
@@ -98,6 +102,8 @@ struct App {
     space_settles_at: Instant,
     last_config: Instant,
     pending_tile: Option<Instant>,
+    confirm_auto_tile: bool,
+    last_auto_reflow: Option<Value>,
     resize_verify: Option<ResizeVerify>,
     space_busy: bool,
     reflow_after_space: bool,
@@ -105,7 +111,7 @@ struct App {
     space_result: Option<Value>,
     preview: Option<Preview>,
     history: VecDeque<Undo>,
-    card: Option<u64>,
+    preview_prefix: Option<u64>,
     next_token: u64,
     config_version: u64,
     guide_version: Option<u64>,
@@ -195,6 +201,8 @@ impl App {
             space_settles_at: now,
             last_config: now,
             pending_tile: None,
+            confirm_auto_tile: false,
+            last_auto_reflow: None,
             resize_verify: None,
             space_busy: false,
             reflow_after_space: false,
@@ -202,7 +210,7 @@ impl App {
             space_result: None,
             preview: None,
             history: VecDeque::new(),
-            card: None,
+            preview_prefix: None,
             next_token: 0,
             config_version: 0,
             guide_version: None,
@@ -281,15 +289,24 @@ impl App {
                     last_drag["resized"] = json!(adjusted);
                 }
                 if adjusted {
-                    let action = self.remember("Tile resize", before);
+                    let action = self.remember(
+                        if drag.group_gap() {
+                            "Group resize"
+                        } else {
+                            "Tile resize"
+                        },
+                        before,
+                    );
                     self.resize_verify = Some(ResizeVerify {
                         due: Instant::now() + Duration::from_millis(320),
                         group: drag.group(&self.model),
+                        group_gap: drag.group_gap(),
                         action,
                         state: self.model.checkpoint(&self.config).state,
                     });
                 }
                 self.pending_tile = Some(now);
+                self.confirm_auto_tile = false;
             } else {
                 let swapped = self.model.swap_drop(&self.config, drag, point);
                 if let Some(last_drag) = &mut self.last_drag {
@@ -298,6 +315,7 @@ impl App {
                 if swapped {
                     self.remember("Window swap", before);
                     self.pending_tile = Some(now);
+                    self.confirm_auto_tile = false;
                 }
             }
         } else if trusted
@@ -316,11 +334,23 @@ impl App {
             && !self.space_busy
             && self.mouse_drag.is_none()
         {
+            let confirm = std::mem::take(&mut self.confirm_auto_tile);
             self.pending_tile = None;
             if !self.model.paused {
-                let (_, failures) = self.retile();
-                if failures > 0 {
-                    self.action_error = Some(format!("Could not place {failures} window(s)"));
+                // A notification can arrive in the middle of a WindowServer/AX transition.
+                // Recheck before writing any frames; a new topology restarts the debounce.
+                if confirm {
+                    self.rescan();
+                }
+                if self.pending_tile.is_none() && !self.switching_space() {
+                    let (tiles, failures) = self.retile();
+                    if confirm {
+                        self.last_auto_reflow =
+                            Some(json!({"tile_count":tiles,"placement_failures":failures}));
+                    }
+                    if failures > 0 {
+                        self.action_error = Some(format!("Could not place {failures} window(s)"));
+                    }
                 }
             }
         }
@@ -333,7 +363,12 @@ impl App {
             {
                 self.rescan();
                 if self.model.checkpoint(&self.config).state == verify.state
-                    && self.model.group_has_overlap(&self.config, verify.group)
+                    && if verify.group_gap {
+                        self.model
+                            .groups_overlap(&self.config, verify.group.display)
+                    } else {
+                        self.model.group_has_overlap(&self.config, verify.group)
+                    }
                     && self.undo_layout(Some(verify.action)).is_ok()
                 {
                     self.action_error =
@@ -399,8 +434,10 @@ impl App {
         }
         if std::mem::take(&mut self.reflow_after_space) {
             self.pending_tile = Some(Instant::now());
+            self.confirm_auto_tile = true;
         } else if changed {
             self.pending_tile = Some(Instant::now() + Duration::from_millis(170));
+            self.confirm_auto_tile = true;
         }
     }
     fn menu_state(&self) -> MenuState {
@@ -429,7 +466,9 @@ impl App {
         } else if self.space_busy {
             "Sending window to desktop…".to_owned()
         } else if self.prefix_until.is_some() {
-            if let Some(entry) = self.picker.as_ref().and_then(Picker::selected) {
+            if self.preview_prefix.is_some() {
+                "Layout preview: Return to apply · Esc to cancel".to_owned()
+            } else if let Some(entry) = self.picker.as_ref().and_then(Picker::selected) {
                 format!(
                     "{}: pick a window · Return last used · Esc cancel",
                     entry.name
@@ -462,6 +501,9 @@ impl App {
         }
     }
     fn close_prefix(&mut self) {
+        if self.preview_prefix.take().is_some() {
+            self.draw_preview_hint();
+        }
         if self.prefix_until.take().is_some() {
             unsafe {
                 pg_prefix_close();
@@ -615,7 +657,16 @@ impl App {
         {
             self.rescan();
         }
-        self.clear_preview();
+        if let Some(id) = self.preview.as_ref().map(|plan| plan.id) {
+            let keys = [
+                Self::picker_binding(PREVIEW_APPLY, "enter"),
+                Self::picker_binding(PREVIEW_CANCEL, "escape"),
+            ];
+            self.arm_prefix(&keys, self.config.group_picker_timeout_ms)?;
+            self.preview_prefix = Some(id);
+            self.draw_preview_hint();
+            return Ok(());
+        }
         let reserved = keys.iter().filter(|b| b.mods == 0).map(|b| b.key).collect();
         let picker = Picker::new(self.model.picker_groups(&self.config), &reserved);
         keys.extend(
@@ -727,27 +778,43 @@ impl App {
             }
         }
     }
-    fn display_card(&mut self, token: u64, state: u32, text: &str) {
+    fn prefix_hint(&self) -> String {
+        self.config
+            .shortcuts
+            .get("prefix")
+            .and_then(|s| crate::guide::chord(s))
+            .unwrap_or_else(|| "Enter Shortcut Mode".into())
+    }
+    fn grouping_feedback(display: u32, text: &str, preview: bool, ok: bool) {
         if let Ok(text) = CString::new(text) {
-            unsafe {
-                pg_grouping_card_show(token, state, text.as_ptr());
-            }
-            self.card = Some(token);
+            unsafe { pg_grouping_feedback(text.as_ptr(), display, preview, ok) };
         }
     }
-    fn hide_card(&mut self) {
-        if self.card.take().is_some() {
-            unsafe {
-                pg_grouping_card_hide();
-            }
-        }
+    fn draw_preview_hint(&self) {
+        let Some(plan) = &self.preview else { return };
+        let prefix = self.prefix_hint();
+        let hint = if self.preview_prefix.is_some() {
+            "Return Apply · Esc Cancel".to_owned()
+        } else {
+            format!("{prefix} → Return Apply · {prefix} → Esc Cancel")
+        };
+        let display = plan.marks.first().map_or(0, |mark| mark.display);
+        let text = format!(
+            "Layout preview · {} windows → {} groups · {hint}",
+            plan.assigned,
+            plan.marks.len()
+        );
+        Self::grouping_feedback(display, &text, true, true);
     }
     fn clear_preview(&mut self) {
         if self.preview.take().is_some() {
+            if self.preview_prefix.is_some() {
+                self.close_prefix();
+            }
             unsafe {
                 pg_picker_clear();
+                pg_grouping_feedback_hide();
             }
-            self.hide_card();
         }
     }
     fn token(&mut self) -> u64 {
@@ -756,7 +823,7 @@ impl App {
     }
     fn remember(&mut self, label: &'static str, before: Checkpoint) -> u64 {
         self.clear_preview();
-        self.hide_card();
+        unsafe { pg_grouping_feedback_hide() };
         if self.history.len() >= 32 {
             self.history.pop_front();
         }
@@ -803,7 +870,6 @@ impl App {
         unsafe {
             pg_picker_show();
         }
-        self.display_card(id, 0, &summary);
         let result = json!({"plan_id":id,"summary":summary,"groups":marks,"assigned_windows":assigned,"applied":false});
         self.preview = Some(Preview {
             id,
@@ -814,6 +880,7 @@ impl App {
             summary,
             assigned,
         });
+        self.draw_preview_hint();
         Ok(result)
     }
     fn apply_grouping(&mut self, id: u64) -> Result<Value, String> {
@@ -832,10 +899,8 @@ impl App {
             return Err("Layout changed; request a fresh preview".into());
         }
         let plan = self.preview.take().unwrap();
-        unsafe {
-            pg_picker_clear();
-        }
-        self.hide_card();
+        let display = plan.marks.first().map_or(0, |mark| mark.display);
+        unsafe { pg_picker_clear() };
         self.close_prefix();
         self.model.restore_checkpoint(&self.config, &plan.planned);
         self.pending_tile = None;
@@ -843,11 +908,23 @@ impl App {
         self.dirty = true;
         let undo_id = self.remember("Grouping plan", before);
         let message = if failures == 0 {
-            "Grouping applied. You can undo it.".to_string()
+            "Layout applied".to_owned()
         } else {
-            format!("Grouping applied with {failures} placement failure(s). You can undo it.")
+            format!("Layout applied · {failures} placement failure(s)")
         };
-        self.display_card(undo_id, 1, &message);
+        let undo = self
+            .config
+            .prefix_keys
+            .get("undo_layout")
+            .and_then(|s| crate::guide::chord(s))
+            .map(|key| format!("{} → {key} to undo", self.prefix_hint()))
+            .unwrap_or_else(|| "Undo Layout Change in the menu".into());
+        Self::grouping_feedback(
+            display,
+            &format!("{message} · {undo}"),
+            false,
+            failures == 0,
+        );
         Ok(
             json!({"applied":true,"assigned_windows":plan.assigned,"undo_id":undo_id,"tile_count":tiles,"placement_failures":failures}),
         )
@@ -875,7 +952,7 @@ impl App {
         }
         self.history.pop_back();
         self.clear_preview();
-        self.hide_card();
+        unsafe { pg_grouping_feedback_hide() };
         self.close_prefix();
         self.pending_tile = None;
         let (tiles, mut failures) = self.retile();
@@ -889,7 +966,13 @@ impl App {
         )
     }
     fn retile(&self) -> (usize, usize) {
-        let frames = self.model.frames(&self.config);
+        self.retile_on(None)
+    }
+    fn retile_on(&self, display: Option<u32>) -> (usize, usize) {
+        let mut frames = self.model.frames(&self.config);
+        if let Some(display) = display {
+            frames.retain(|id, _| self.model.snap.windows[id].screen == display);
+        }
         let failures = frames
             .iter()
             .filter(|(id, r)| !unsafe { pg_place(**id, **r) })
@@ -916,8 +999,13 @@ impl App {
             if !self.trusted {
                 return Err("grant Murmur Accessibility permission in System Settings".into());
             }
-            if matches!(&command, Command::ToggleFloat { window: None })
-                || self.dirty && self.last_scan.elapsed() >= Duration::from_millis(120)
+            if matches!(&command, Command::ResetGroups { .. }) && self.mouse_drag.is_some() {
+                return Err("finish dragging before resetting groups".into());
+            }
+            if matches!(
+                &command,
+                Command::ToggleFloat { window: None } | Command::ResetGroups { .. }
+            ) || self.dirty && self.last_scan.elapsed() >= Duration::from_millis(120)
             {
                 self.rescan();
             }
@@ -932,6 +1020,7 @@ impl App {
             | Command::ToggleStack { .. } => Some("Layout change"),
             Command::ToggleFloat { .. } => Some("Floating change"),
             Command::NameGroup { .. } => Some("Group naming"),
+            Command::ResetGroups { .. } => Some("Reset groups"),
             _ => None,
         }
         .map(|label| (label, self.model.checkpoint(&self.config)));
@@ -1027,6 +1116,14 @@ impl App {
                 Ok(
                     json!({"placement_requested":true,"window":id,"target_display":display,"destination":"visible_space"}),
                 )
+            }
+            Effect::RetileDisplay(display) => {
+                let (n, failures) = self.retile_on(Some(display));
+                self.dirty = true;
+                if failures > 0 {
+                    self.action_error = Some(format!("Could not place {failures} window(s)"));
+                }
+                Ok(json!({"tile_count":n,"placement_failures":failures,"display":display}))
             }
             Effect::Retile if !self.trusted => {
                 Ok(json!({"paused":self.model.paused,"changed_frames":false}))
@@ -1146,6 +1243,7 @@ impl App {
                 status["last_shortcut"] = json!(self.last_shortcut);
                 status["last_float_toggle"] = json!(self.last_float_toggle);
                 status["last_drag"] = json!(self.last_drag);
+                status["last_auto_reflow"] = json!(self.last_auto_reflow);
                 status["grouping_preview"] = json!(
                     self.preview
                         .as_ref()
@@ -1222,7 +1320,8 @@ impl App {
                         .gap_drag(&self.config, point)
                         .and_then(|(drag, (x, y))| {
                             grabbed = unsafe { pg_drag_hit_at(x, y, &mut covered) };
-                            (grabbed == drag.source_id()).then_some(drag)
+                            drag.matches_source(&self.model, &self.config, grabbed)
+                                .then_some(drag)
                         })
                 } else {
                     self.model.begin_drag(&self.config, grabbed, point)
@@ -1258,7 +1357,46 @@ impl App {
             }
         }
     }
+    fn armed_preview(&self) -> Option<u64> {
+        let plan = self.preview.as_ref()?;
+        (self
+            .prefix_until
+            .is_some_and(|until| Instant::now() < until)
+            && self.preview_prefix == Some(plan.id))
+        .then_some(plan.id)
+    }
+    fn preview_action(&mut self, action: u32) -> Result<(), String> {
+        let Some(id) = self.armed_preview() else {
+            self.close_prefix();
+            return Ok(());
+        };
+        let display = self
+            .preview
+            .as_ref()
+            .and_then(|plan| plan.marks.first())
+            .map_or(0, |mark| mark.display);
+        self.last_shortcut = Some(if action == PREVIEW_APPLY {
+            "apply_grouping"
+        } else {
+            "cancel_grouping"
+        });
+        let result = if action == PREVIEW_APPLY {
+            self.apply_grouping(id)
+        } else {
+            self.cancel_grouping(id)
+        };
+        self.close_prefix();
+        if let Err(error) = &result
+            && self.preview.is_none()
+        {
+            Self::grouping_feedback(display, error, false, false);
+        }
+        result.map(|_| ())
+    }
     fn action(&mut self, mut id: u32) -> Result<(), String> {
+        if matches!(id, PREVIEW_APPLY | PREVIEW_CANCEL) {
+            return self.preview_action(id);
+        }
         if (picker::GROUP_KEY..=picker::NEXT).contains(&id) {
             return self.picker_action(id);
         }
@@ -1328,6 +1466,7 @@ impl App {
                 paused: !self.model.paused,
             },
             35 => return self.undo_layout(None).map(|_| ()),
+            36 => Command::ResetGroups { display: None },
             34 => {
                 if !self.trusted {
                     return Err("grant Murmur Accessibility permission first".into());
@@ -1366,37 +1505,6 @@ impl App {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn pg_grouping_choice(action: u32, token: u64) {
-    APP.with(|state| {
-        if let Ok(mut app) = state.try_borrow_mut()
-            && let Some(app) = app.as_mut()
-        {
-            if app.card != Some(token) {
-                return;
-            }
-            let result = match action {
-                1 => app.apply_grouping(token),
-                2 => app.cancel_grouping(token),
-                3 => app.undo_layout(Some(token)),
-                4 => {
-                    app.hide_card();
-                    return;
-                }
-                _ => return,
-            };
-            app.action_error = result.err();
-            if let Some(error) = &app.action_error {
-                let error = error.clone();
-                if action == 1 {
-                    app.clear_preview();
-                }
-                app.display_card(token, 2, &error);
-            }
-            app.publish();
-        }
-    });
-}
 #[unsafe(no_mangle)]
 extern "C" fn pg_group_named(display: u32, id: u64, name: *const c_char, key: *const c_char) {
     let text = |ptr: *const c_char| {
@@ -1537,6 +1645,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grouping_shortcuts_require_a_live_prefix_for_the_matching_plan() {
+        let (_, requests) = std::sync::mpsc::channel();
+        let config = tempfile::NamedTempFile::new().unwrap();
+        let mut app = App::new(config.path().to_path_buf(), requests);
+        app.preview = Some(Preview {
+            id: 2,
+            current: app.model.checkpoint(&app.config).state,
+            planned: app.model.checkpoint(&app.config),
+            config_version: 0,
+            marks: Vec::new(),
+            summary: String::new(),
+            assigned: 0,
+        });
+        for (token, until) in [
+            (None, None),
+            (Some(2), Some(Instant::now() - Duration::from_secs(1))),
+            (Some(1), Some(Instant::now() + Duration::from_secs(1))),
+        ] {
+            app.preview_prefix = token;
+            app.prefix_until = until;
+            // Avoid drawing a real HUD in the unit test when disarming.
+            assert_eq!(app.armed_preview(), None);
+        }
+        app.preview_prefix = Some(2);
+        app.prefix_until = Some(Instant::now() + Duration::from_secs(1));
+        assert_eq!(app.armed_preview(), Some(2));
+    }
+
+    #[test]
     fn desktop_reflow_requeues_canceled_placement_even_if_topology_is_unchanged() {
         let (_, requests) = std::sync::mpsc::channel();
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
@@ -1554,5 +1691,33 @@ mod tests {
         app.update_layout_from_scan(snapshot());
         assert!(app.pending_tile.is_some_and(|due| due <= Instant::now()));
         assert!(!app.reflow_after_space);
+        assert!(app.confirm_auto_tile);
+    }
+
+    #[test]
+    fn automatic_reflow_waits_for_a_stable_scan() {
+        let (_, requests) = std::sync::mpsc::channel();
+        let config = tempfile::NamedTempFile::new().unwrap();
+        let mut app = App::new(config.path().to_path_buf(), requests);
+        let scan = |w| Snapshot {
+            screens: [(
+                1,
+                Rect {
+                    w,
+                    h: 800.,
+                    ..Rect::default()
+                },
+            )]
+            .into(),
+            ..Snapshot::default()
+        };
+        app.update_layout_from_scan(scan(1000.));
+        assert!(app.confirm_auto_tile);
+        app.pending_tile = None;
+        app.update_layout_from_scan(scan(800.));
+        assert!(app.pending_tile.is_some_and(|due| due > Instant::now()));
+        app.pending_tile = None;
+        app.update_layout_from_scan(scan(800.));
+        assert!(app.pending_tile.is_none());
     }
 }

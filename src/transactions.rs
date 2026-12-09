@@ -23,6 +23,9 @@ pub struct Slot {
     pub assigned: bool,
 }
 
+pub type GroupMembership = Vec<(Group, Vec<u64>)>;
+pub type GroupSizing = BTreeMap<GroupMembership, (Vec<Rect>, Vec<Rect>)>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
     pub slots: BTreeMap<u64, Slot>,
@@ -32,6 +35,7 @@ pub struct State {
     pub labels: BTreeMap<u64, GroupLabel>,
     pub screens: BTreeMap<u32, Rect>,
     pub sizing: BTreeMap<Group, TileSizing>,
+    pub group_sizing: GroupSizing,
 }
 
 pub struct Checkpoint {

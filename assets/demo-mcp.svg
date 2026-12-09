@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" role="img" aria-labelledby="title desc">
   <title id="title">Ask for a layout, then preview it on your desktop</title>
-  <desc id="desc">An MCP client asks Murmur to group two terminal windows and preview the result. The proposed layout has Apply and Cancel controls.</desc>
+  <desc id="desc">An MCP client asks Murmur to group two terminal windows and preview the result. The proposed layout shows keyboard shortcuts to apply or cancel.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#11182d"/><stop offset="1" stop-color="#28204b"/></linearGradient>
     <linearGradient id="mint" x2="1" y2="1"><stop stop-color="#a8f4d9"/><stop offset="1" stop-color="#7acaff"/></linearGradient>
@@ -44,10 +44,7 @@
       <text x="176" y="127" fill="#a8f4d9">❯ git status</text><text x="308" y="127" fill="#a8f4d9">❯ Server ready</text>
     </g>
     <rect x="16" y="207" width="414" height="43" rx="8" fill="#26334f" stroke="#6375a4"/>
-    <text x="27" y="233" font-size="12" fill="#e7efff">No windows moved yet.</text>
-    <rect x="273" y="215" width="67" height="26" rx="6" fill="#354667"/>
-    <text x="306.5" y="232" text-anchor="middle" font-size="12" fill="#e7efff">Cancel</text>
-    <rect x="348" y="215" width="70" height="26" rx="6" fill="url(#mint)"/>
-    <text x="383" y="232" text-anchor="middle" font-size="12" font-weight="bold" fill="#142b41">Apply</text>
+    <text x="27" y="233" font-size="12" fill="#e7efff">⌥ Space → Return to apply</text>
+    <text x="418" y="233" text-anchor="end" font-size="12" fill="#a8f4d9">⌥ Space → Esc to cancel</text>
   </g>
 </svg>

@@ -2,7 +2,7 @@ use crate::{
     config::Config,
     layout::{self, Direction, Layout, Rect},
     resize::{self, TileSizing},
-    transactions::{Checkpoint, GroupChange, Mark, Slot, State},
+    transactions::{Checkpoint, GroupChange, GroupMembership, GroupSizing, Mark, Slot, State},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,6 +52,7 @@ pub struct Model {
     labels: BTreeMap<u64, GroupLabel>,
     recent: BTreeMap<Group, u64>,
     sizing: BTreeMap<Group, TileSizing>,
+    group_sizing: GroupSizing,
     next_group: u64,
     pub paused: bool,
 }
@@ -113,6 +114,9 @@ pub enum Command {
         paused: bool,
     },
     Retile,
+    ResetGroups {
+        display: Option<u32>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -155,6 +159,7 @@ pub enum Effect {
         display: u32,
     },
     Retile,
+    RetileDisplay(u32),
 }
 struct Plan {
     groups: BTreeMap<Group, Rect>,
@@ -168,10 +173,15 @@ pub struct Drag {
     slots: Vec<(u64, Group, Rect)>,
     swap_allowed: bool,
     gap_edge: Option<(bool, bool)>,
+    group_gap: bool,
 }
 impl Drag {
-    pub fn source_id(&self) -> u64 {
-        self.source.0
+    pub fn group_gap(&self) -> bool {
+        self.group_gap
+    }
+    pub fn matches_source(&self, model: &Model, cfg: &Config, id: u64) -> bool {
+        id == self.source.0
+            || (self.group_gap && model.topology(cfg).contains(&(id, self.source.1)))
     }
     pub fn group(&self, model: &Model) -> Group {
         model
@@ -246,7 +256,19 @@ impl Model {
         let mut closest = None;
         let mut distance = f64::INFINITY;
         for (group, ids) in self.groups(cfg) {
-            if self.layout(group, cfg) == Layout::Stacked {
+            let group_rects: Vec<_> = plan
+                .groups
+                .iter()
+                .filter(|(g, _)| g.display == group.display)
+                .collect();
+            let group_edge = group_rects
+                .iter()
+                .position(|(g, _)| **g == group)
+                .and_then(|i| {
+                    let rects: Vec<_> = group_rects.iter().map(|(_, r)| **r).collect();
+                    resize::gap_edge(&rects, i, start, cfg.gap)
+                });
+            if group_edge.is_none() && self.layout(group, cfg) == Layout::Stacked {
                 continue;
             }
             let Some(rects) = ids
@@ -257,7 +279,8 @@ impl Model {
                 continue;
             };
             for (i, id) in ids.into_iter().enumerate() {
-                let Some(edge) = resize::gap_edge(&rects, i, start, cfg.gap) else {
+                let Some(edge) = group_edge.or_else(|| resize::gap_edge(&rects, i, start, cfg.gap))
+                else {
                     continue;
                 };
                 let r = self.snap.windows[&id].rect;
@@ -278,6 +301,7 @@ impl Model {
                             slots: Vec::new(),
                             swap_allowed: false,
                             gap_edge: Some(edge),
+                            group_gap: group_edge.is_some(),
                         },
                         probe,
                     ));
@@ -310,6 +334,7 @@ impl Model {
             slots,
             swap_allowed,
             gap_edge: None,
+            group_gap: false,
         })
     }
 
@@ -323,6 +348,9 @@ impl Model {
         let w = self.snap.windows.get(&id)?;
         if !w.visible || !Self::managed(cfg, w) || self.is_floating(id) || self.group(w) != group {
             return None;
+        }
+        if drag.group_gap {
+            return self.resize_group_gap(cfg, drag, end).then_some(true);
         }
         let actual = w.rect;
         let changed_x = (actual.w - before.w).abs() > 4.;
@@ -429,6 +457,51 @@ impl Model {
         }
     }
 
+    fn resize_group_gap(&mut self, cfg: &Config, drag: &Drag, end: Point) -> bool {
+        let group = drag.source.1;
+        let Some((horizontal, trailing)) = drag.gap_edge else {
+            return false;
+        };
+        let delta = if horizontal {
+            end.0 - drag.start.0
+        } else {
+            end.1 - drag.start.1
+        };
+        if delta.abs() <= 4. {
+            return false;
+        }
+        let groups: Vec<_> = self
+            .groups(cfg)
+            .into_iter()
+            .filter(|(g, _)| g.display == group.display)
+            .collect();
+        let Some(index) = groups.iter().position(|(g, _)| *g == group) else {
+            return false;
+        };
+        let Some(bounds) = self.snap.screens.get(&group.display) else {
+            return false;
+        };
+        let base = layout::tiles(
+            bounds.inset(cfg.outer_gap),
+            groups.len(),
+            cfg.group_layout,
+            None,
+            cfg.gap,
+        );
+        let mut adjusted = self
+            .group_sizing
+            .get(&groups)
+            .filter(|(original, _)| *original == base)
+            .map_or_else(|| base.clone(), |(_, adjusted)| adjusted.clone());
+        if resize::gap_edge(&adjusted, index, drag.start, cfg.gap) != drag.gap_edge
+            || !resize::adjust_edge(&mut adjusted, index, horizontal, trailing, delta, cfg.gap)
+        {
+            return false;
+        }
+        self.group_sizing.insert(groups, (base, adjusted));
+        true
+    }
+
     pub fn swap_drop(&mut self, cfg: &Config, drag: Drag, end: Point) -> bool {
         if !drag.swap_allowed {
             return false;
@@ -475,10 +548,26 @@ impl Model {
         let Some(&(to, _, _)) = target else {
             return false;
         };
-        self.swap_slots(from, to);
+        self.swap_slots(cfg, from, to);
         true
     }
 
+    pub fn groups_overlap(&self, cfg: &Config, display: u32) -> bool {
+        let tiles: Vec<_> = self
+            .topology(cfg)
+            .into_iter()
+            .filter(|(_, group)| group.display == display)
+            .collect();
+        tiles.iter().enumerate().any(|(i, (id, group))| {
+            let a = self.snap.windows[id].rect;
+            tiles[i + 1..].iter().any(|(other, other_group)| {
+                let b = self.snap.windows[other].rect;
+                group != other_group
+                    && (a.x + a.w).min(b.x + b.w) - a.x.max(b.x) > 4.
+                    && (a.y + a.h).min(b.y + b.h) - a.y.max(b.y) > 4.
+            })
+        })
+    }
     pub fn group_has_overlap(&self, cfg: &Config, group: Group) -> bool {
         let Some(ids) = self.groups(cfg).remove(&group) else {
             return false;
@@ -492,7 +581,39 @@ impl Model {
             })
         })
     }
-    fn swap_slots(&mut self, from: u64, to: u64) {
+    fn swap_slots(&mut self, cfg: &Config, from: u64, to: u64) {
+        let display = self.snap.windows[&from].screen;
+        let from_group = self.group(&self.snap.windows[&from]);
+        let to_group = self.group(&self.snap.windows[&to]);
+        let groups: GroupMembership = self
+            .groups(cfg)
+            .into_iter()
+            .filter(|(group, _)| group.display == display)
+            .collect();
+        let replace = |ids: &mut Vec<u64>| {
+            for id in ids {
+                *id = match *id {
+                    id if id == from => to,
+                    id if id == to => from,
+                    id => id,
+                };
+            }
+        };
+        // Sizes belong to the slots, not the windows currently occupying them.
+        for (group, ids) in &groups {
+            if (*group == from_group || *group == to_group)
+                && let Some(sizing) = self.sizing.get_mut(group).filter(|s| s.windows == *ids)
+            {
+                replace(&mut sizing.windows);
+            }
+        }
+        if let Some(sizing) = self.group_sizing.remove(&groups) {
+            let mut swapped = groups;
+            for (_, ids) in &mut swapped {
+                replace(ids);
+            }
+            self.group_sizing.insert(swapped, sizing);
+        }
         let a = self.order.iter().position(|id| *id == from).unwrap();
         let b = self.order.iter().position(|id| *id == to).unwrap();
         self.order.swap(a, b);
@@ -515,11 +636,8 @@ impl Model {
                     && !self.members.get(&w.id).is_some_and(|m| m.floating)
             })
         };
-        if next
-            .windows
-            .values()
-            .any(|w| w.visible && w.focused && Self::managed(cfg, w))
-        {
+        if next.windows.values().any(|w| w.visible && w.focused) {
+            // Do not steal focus from an app the user explicitly excluded.
             return None;
         }
         let group = self.group(closed);
@@ -613,6 +731,11 @@ impl Model {
         self.layouts.retain(|id, _| groups.contains(id));
         self.before_stack.retain(|id, _| groups.contains(id));
         self.sizing.retain(|group, _| groups.contains(&group.id));
+        self.group_sizing.retain(|groups, _| {
+            groups
+                .iter()
+                .all(|(_, ids)| ids.iter().all(|id| self.members.contains_key(id)))
+        });
         self.labels.retain(|id, _| groups.contains(id));
         self.recent.retain(|_, id| self.members.contains_key(id));
         self.snap = snap;
@@ -673,6 +796,11 @@ impl Model {
                 None,
                 cfg.gap,
             );
+            let cells = self
+                .group_sizing
+                .get(&groups)
+                .filter(|(base, _)| *base == cells)
+                .map_or(cells, |(_, adjusted)| adjusted.clone());
             for ((g, ids), area) in groups.into_iter().zip(cells) {
                 let count = ids.len();
                 let rects = layout::tiles(
@@ -809,6 +937,7 @@ impl Model {
                 labels: self.labels.clone(),
                 screens: self.snap.screens.clone(),
                 sizing: self.sizing.clone(),
+                group_sizing: self.group_sizing.clone(),
             },
             float_frames: BTreeMap::new(),
             next_group: self.next_group,
@@ -912,6 +1041,20 @@ impl Model {
                 .iter()
                 .filter(|(group, _)| touched_displays.contains(&group.display))
                 .map(|(group, sizing)| (*group, sizing.clone())),
+        );
+        let touches = |groups: &GroupMembership| {
+            groups
+                .iter()
+                .all(|(_, ids)| ids.iter().all(|id| restored.contains(id)))
+        };
+        self.group_sizing.retain(|groups, _| !touches(groups));
+        self.group_sizing.extend(
+            check
+                .state
+                .group_sizing
+                .iter()
+                .filter(|(groups, _)| touches(groups))
+                .map(|(groups, sizing)| (groups.clone(), sizing.clone())),
         );
         self.next_group = self.next_group.max(check.next_group);
         (check.state.slots.len() - restored.len(), floats)
@@ -1103,6 +1246,58 @@ impl Model {
         self.layouts.insert(layout_key, layout);
         Ok(Effect::Retile)
     }
+    fn reset_groups(&mut self, cfg: &Config, display: Option<u32>) -> Result<Effect, String> {
+        let display = display
+            .or_else(|| {
+                self.snap
+                    .windows
+                    .values()
+                    .find(|w| w.visible && w.focused)
+                    .map(|w| w.screen)
+            })
+            .or_else(|| {
+                if self.snap.screens.len() == 1 {
+                    self.snap.screens.keys().next().copied()
+                } else {
+                    None
+                }
+            })
+            .ok_or("focus a window on the display to reset, or specify a display ID")?;
+        if !self.snap.screens.contains_key(&display) {
+            return Err("display is not connected".into());
+        }
+        let tiled: Vec<_> = self
+            .topology(cfg)
+            .into_iter()
+            .filter(|(_, group)| group.display == display)
+            .collect();
+        let ids: Vec<_> = tiled.iter().map(|(id, _)| *id).collect();
+        let default = Group { display, id: 0 };
+        let mut changed = tiled.iter().any(|(_, group)| group.id != 0);
+        if self
+            .sizing
+            .get(&default)
+            .is_some_and(|s| s.windows.iter().all(|id| ids.contains(id)))
+        {
+            self.sizing.remove(&default);
+            changed = true;
+        }
+        self.group_sizing.retain(|groups, _| {
+            let reset = groups
+                .iter()
+                .all(|(g, ws)| g.display == display && ws.iter().all(|id| ids.contains(id)));
+            changed |= reset;
+            !reset
+        });
+        for (id, _) in tiled {
+            self.assign(id, 0);
+        }
+        Ok(if changed {
+            Effect::RetileDisplay(display)
+        } else {
+            Effect::None
+        })
+    }
     pub fn command(&mut self, cfg: &Config, command: Command) -> Result<Effect, String> {
         use Command::*;
         match command {
@@ -1111,6 +1306,7 @@ impl Model {
                 Ok(if paused { Effect::None } else { Effect::Retile })
             }
             Retile => Ok(Effect::Retile),
+            ResetGroups { display } => self.reset_groups(cfg, display),
             NameGroup {
                 name,
                 key,
@@ -1243,19 +1439,18 @@ impl Model {
                 let w = self.target(cfg, window)?;
                 let id = w.id;
                 if self.members[&id].floating {
-                    return Err("tile the window before swapping it within a group".into());
+                    return Err("tile the window before swapping it".into());
                 }
                 let plan = self.plan(cfg);
                 let from = plan.tiles.get(&id).copied().unwrap_or(w.rect);
-                let candidates = plan.tiles.into_iter().filter(|(i, _)| {
-                    *i != id && self.group(&self.snap.windows[i]) == self.group(w)
-                });
+                let candidates = plan
+                    .tiles
+                    .into_iter()
+                    .filter(|(i, _)| *i != id && self.snap.windows[i].screen == w.screen);
                 let Some(other) = layout::neighbor(from, candidates, direction) else {
                     return Ok(Effect::None);
                 };
-                let a = self.order.iter().position(|i| *i == id).unwrap();
-                let b = self.order.iter().position(|i| *i == other).unwrap();
-                self.order.swap(a, b);
+                self.swap_slots(cfg, id, other);
                 Ok(Effect::Retile)
             }
             SendToGroup { direction, window } => {
@@ -1706,7 +1901,7 @@ mod tests {
         assert!(model.might_drag_tile(&cfg, start));
         assert!(model.gap_drag(&cfg, (left.x - 2., start.1)).is_none());
         let (drag, probe) = model.gap_drag(&cfg, start).unwrap();
-        assert!(contains(baseline[&drag.source_id()], probe));
+        assert!(contains(baseline[&drag.source.0], probe));
         let before = model.checkpoint(&cfg);
         assert_eq!(
             model.resize_drop(&cfg, &drag, (start.0, start.1 + 70.)),
@@ -1724,6 +1919,130 @@ mod tests {
         model.restore_checkpoint(&cfg, &before);
         assert_eq!(model.frames(&cfg), baseline);
     }
+    #[test]
+    fn group_gap_resize_and_reset_are_undoable_and_local_to_the_display() {
+        let cfg = Config::default();
+        let mut model = Model::default();
+        let r = Rect {
+            x: 0.,
+            y: 0.,
+            w: 1200.,
+            h: 800.,
+        };
+        model.update(
+            Snapshot {
+                screens: [(1, r), (2, Rect { x: r.w, ..r })].into(),
+                windows: (1..=6)
+                    .map(|id| {
+                        (
+                            id,
+                            Window {
+                                id,
+                                screen: if id == 5 { 2 } else { 1 },
+                                rect: r,
+                                bundle: "test.app".into(),
+                                title: String::new(),
+                                visible: id != 6,
+                                focused: id == 1,
+                                eligible: true,
+                            },
+                        )
+                    })
+                    .collect(),
+                ..Snapshot::default()
+            },
+            &cfg,
+        );
+        model.assign(5, 5);
+        model.assign(6, 6);
+        model
+            .command(&cfg, Command::NewGroup { window: Some(3) })
+            .unwrap();
+        model
+            .command(&cfg, Command::ToggleStack { window: Some(1) })
+            .unwrap();
+        model
+            .command(&cfg, Command::ToggleFloat { window: Some(4) })
+            .unwrap();
+        let baseline = model.frames(&cfg);
+        for (&id, &rect) in &baseline {
+            model.snap.windows.get_mut(&id).unwrap().rect = rect;
+        }
+        let before_resize = model.checkpoint(&cfg);
+        let right = baseline[&1];
+        let start = (right.x - cfg.gap / 2., right.y + 100.);
+        let (drag, _) = model.gap_drag(&cfg, start).unwrap();
+        assert!(drag.group_gap());
+        assert_eq!(
+            model.resize_drop(&cfg, &drag, (start.0 + 80., start.1)),
+            Some(true)
+        );
+        let resized = model.frames(&cfg);
+        assert_eq!(resized[&1].w, right.w - 80.);
+        assert_eq!(resized[&2], resized[&1]);
+        assert_eq!(resized[&3].w, baseline[&3].w + 80.);
+        assert_eq!(resized[&5], baseline[&5]);
+        let before_swap = model.checkpoint(&cfg);
+        assert!(matches!(
+            model
+                .command(
+                    &cfg,
+                    Command::MoveWindow {
+                        direction: Direction::Left,
+                        window: Some(1)
+                    }
+                )
+                .unwrap(),
+            Effect::Retile
+        ));
+        let swapped = model.frames(&cfg);
+        assert_eq!(swapped[&1], resized[&3]);
+        assert_eq!(swapped[&3], resized[&1]);
+        assert_eq!(swapped[&2], resized[&2]);
+        assert_eq!(swapped[&5], resized[&5]);
+        assert_eq!(
+            model.group(&model.snap.windows[&3]),
+            model.group(&model.snap.windows[&2])
+        );
+        assert!(matches!(
+            model
+                .command(
+                    &cfg,
+                    Command::MoveWindow {
+                        direction: Direction::Right,
+                        window: Some(3)
+                    }
+                )
+                .unwrap(),
+            Effect::None
+        ));
+        model.restore_checkpoint(&cfg, &before_swap);
+        assert_eq!(model.frames(&cfg), resized);
+        let before_reset = model.checkpoint(&cfg);
+        assert!(matches!(
+            model
+                .command(&cfg, Command::ResetGroups { display: None })
+                .unwrap(),
+            Effect::RetileDisplay(1)
+        ));
+        let default = Group { display: 1, id: 0 };
+        assert_eq!(model.groups(&cfg)[&default], [1, 2, 3]);
+        assert_eq!(model.layout(default, &cfg), cfg.layout);
+        assert!(model.is_floating(4));
+        assert_eq!(model.members[&5].group, 5);
+        assert_eq!(model.members[&6].group, 6);
+        assert!(matches!(
+            model
+                .command(&cfg, Command::ResetGroups { display: None })
+                .unwrap(),
+            Effect::None
+        ));
+        model.restore_checkpoint(&cfg, &before_reset);
+        assert_eq!(model.frames(&cfg), resized);
+        model.restore_checkpoint(&cfg, &before_resize);
+        assert_eq!(model.frames(&cfg), baseline);
+    }
+
     #[test]
     fn grouping_draft_is_read_only_and_undo_restores_floating_state() {
         let cfg = Config::default();

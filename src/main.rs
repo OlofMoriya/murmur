@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 fn help() {
     println!(
-        "Murmur {} — macOS expanding-grid window manager\n\n  open -a Murmur                 Start the menu-bar app\n  murmur status [--titles]       Inspect managed windows\n  murmur command '<json>'       Run a window command\n  murmur retile                  Reapply the layout\n  murmur undo                    Undo the last layout change\n  murmur grouping preview JSON   Show a grouping preview\n  murmur grouping apply ID       Apply a grouping preview\n  murmur grouping cancel ID      Cancel a grouping preview\n  murmur config path             Locate config.toml\n  murmur config defaults         Print default TOML\n  murmur config validate FILE    Validate a TOML file without saving\n  murmur mcp                     Run a local MCP server over stdio",
+        "Murmur {} — macOS expanding-grid window manager\n\n  open -a Murmur                 Start the menu-bar app\n  murmur status [--titles]       Inspect managed windows\n  murmur command '<json>'       Run a window command\n  murmur retile                  Reapply the layout\n  murmur reset-groups            Reset groups on the focused display’s current desktop\n  murmur undo                    Undo the last layout change\n  murmur grouping preview JSON   Show a grouping preview\n  murmur grouping apply ID       Apply a grouping preview\n  murmur grouping cancel ID      Cancel a grouping preview\n  murmur config path             Locate config.toml\n  murmur config defaults         Print default TOML\n  murmur config validate FILE    Validate a TOML file without saving\n  murmur mcp                     Run a local MCP server over stdio",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -41,6 +41,7 @@ fn run() -> Result<(), String> {
             json!({"include_titles":parts.len()==2}),
         )?),
         ["retile"] => print_value(ipc::call("command", json!({"action":"retile"}))?),
+        ["reset-groups"] => print_value(ipc::call("command", json!({"action":"reset_groups"}))?),
         ["undo"] => print_value(ipc::call("undo_layout", json!({}))?),
         ["grouping", "preview", input] => print_value(ipc::call(
             "preview_grouping",

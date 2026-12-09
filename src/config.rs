@@ -24,6 +24,7 @@ pub const ACTIONS: &[(&str, u32)] = &[
     ("send_to_display", 14),
     ("toggle_stack", 15),
     ("undo_layout", 35),
+    ("reset_groups", 36),
     ("toggle_pause", TOGGLE_PAUSE),
 ];
 pub const PREFIX: &[(&str, u32)] = &[
@@ -37,6 +38,7 @@ pub const PREFIX: &[(&str, u32)] = &[
     ("send_to_display", 14),
     ("retile", 10),
     ("undo_layout", 35),
+    ("reset_groups", 36),
     ("cancel", 29),
     ("send_to_space_1", 41),
     ("send_to_space_2", 42),

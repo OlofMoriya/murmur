@@ -64,7 +64,7 @@ Use **Name Focused Group…** in the menu to set a session name and a preferred 
 | Shortcut | Action |
 | --- | --- |
 | `Option+h/j/k/l` | Focus left/down/up/right |
-| `Option+Shift+h/j/k/l` | Swap with the tile in that direction within the group |
+| `Option+Shift+h/j/k/l` | Swap with the neighboring tile on this display, even across groups. Across groups, both windows trade memberships. |
 | `Option+Shift+Space` | Pause or resume Murmur (`toggle_pause` in `[shortcuts]`) |
 | `Option+Space`, then `h/j/k/l` | Send to the neighboring group on this display |
 | `Option+Shift+F` | Toggle floating; press again to return the focused window to tiling |
@@ -89,7 +89,7 @@ If `Option+Space` doesn’t switch to the keyboard icon, try **Enter Shortcut Mo
 
 **Swap tiles.** Drag a tiled window by its title bar and drop the pointer inside another tiled window on the same display to swap their slots, including across groups. A white border marks the target window while you drag. Floating, excluded, and resized windows don’t trigger a swap. Murmur verifies which window you grabbed, so dragging a float over a tile does not highlight or swap that tile. Set `drag_swap = false` to disable this.
 
-**Resize a split.** Drag the gap between tiles in the same group, or resize a tiled window at a shared edge, and release to resize the adjacent tiles. Unsupported edges and stacked windows snap back to their tiled sizes. Floating windows resize normally. A successful resize can be undone, and custom sizes apply while the same group order and base layout are in use. Set `resize_tiles = false` to disable automatic resize reflow.
+**Resize a split.** Drag the gap between two groups to resize both groups, including stacks. Drag the gap between tiles in the same group, or resize a tiled window at a shared edge, to resize the adjacent tiles. Changes apply when you release. Unsupported edges and stacked windows snap back to their tiled sizes. Floating windows resize normally. A successful resize can be undone, and custom sizes apply while the same group order and base layout are in use. Set `resize_tiles = false` to disable automatic resize reflow.
 
 <details>
 <summary>How groups, stacking, and floating work</summary>
@@ -97,6 +97,10 @@ If `Option+Space` doesn’t switch to the keyboard icon, try **Enter Shortcut Mo
 Groups split the display side by side by default, so up/down group moves only have a destination if you configure a vertical or grid group arrangement. In a stacked group, each member uses the full group rectangle; focusing a member raises it above the others. A new window joins the previously focused visible tiled group when possible. Switching layouts keeps window order. Floating windows can be clicked or focused explicitly through MCP, but have no active group, take no tile, and are skipped by the picker and directional focus. They remain floating until you toggle them back; they normally return to their previous group. If macOS refuses to place the window, it stays floating and `murmur status` reports the failure in `last_float_toggle`. Excluded windows are never moved or returned by the managed-window listing. System Settings is excluded by default. When you close a focused managed window, Murmur keeps macOS’s next focus if it’s a managed window; otherwise it tries the nearest visible managed window, preferring the same group and display.
 
 </details>
+
+### Reset groups
+
+Choose **Groups & Layout → Reset Groups on This Desktop**, run `murmur reset-groups`, or call MCP `reset_groups`. This puts the tiled windows on the focused display’s current desktop into one unnamed group with the configured default layout. It leaves floats and other desktops alone. Use **Undo Layout Change** or `murmur undo` to restore the previous groups. To add a shortcut, bind `reset_groups` in `[shortcuts]` or `[prefix_keys]`.
 
 ## Config
 
@@ -133,9 +137,9 @@ Edits and atomic file replacements are picked up within about half a second. Inv
 
 ## MCP and CLI
 
-**Ask for a layout. See it before a window moves.** Murmur’s local Model Context Protocol (MCP) server lets a compatible client inspect windows, change layouts, and preview a new grouping on your desktop. Review the proposal in Murmur, then click **Apply** or **Cancel**.
+**Ask for a layout. See it before a window moves.** Murmur’s local Model Context Protocol (MCP) server lets a compatible client inspect windows, change layouts, and preview a new grouping on your desktop. Review the outlines, then press **Option+Space → Return** to apply or **Option+Space → Esc** to cancel. The preview doesn’t steal focus.
 
-![Illustrated MCP demo: a client asks Murmur to group two terminals, and Murmur displays a proposed layout with Apply and Cancel controls](assets/demo-mcp.svg)
+![Illustrated MCP demo: a client asks Murmur to group two terminals, and Murmur displays a proposed layout with keyboard hints for applying or canceling](assets/demo-mcp.svg)
 
 Try asking your client: “Put my two terminal windows in a group called Terminals. Preview it first.”
 
@@ -157,9 +161,9 @@ Use the absolute path to `dist/Murmur.app/Contents/MacOS/murmur` if running the 
 - `status` gives live window and group IDs. Most commands take a `window` ID; omit it to target the focused window.
 - Control tools: `focus_direction`, `focus_window`, `move_window`, `toggle_float`, `send_to_group`, `send_to_group_id`, `send_to_display`, `send_to_space`, `new_group`, `name_group`, `set_layout`, `cycle_layout`, `toggle_stack`, `set_paused`, `retile`.
 - `set_gaps` updates one or both gaps without replacing the rest of the config. Example: `{"gap": 12, "outer_gap": 6, "retile": true}`. Values are in points; `retile` defaults to `false`.
-- `preview_grouping` takes a batch such as `{"groups":[{"name":"Terminals","windows":[12,17],"layout":"grid","key":"t"}]}`. Get current window IDs from `status`. Murmur shows proposed group outlines and a floating **Apply / Cancel** card without moving windows. Each proposed group must stay on one display. Unlisted windows keep their membership, but their tiles can reflow.
-- Apply from the card or call `apply_grouping` with the returned `plan_id` after user approval. Murmur rejects stale plans. `cancel_grouping` dismisses a preview without changing the layout.
-- After applying, click **Undo**, choose **Undo Layout Change** from the menu, run `murmur undo`, or call `undo_layout`. Undo also covers layout changes from normal shortcut commands. It restores session grouping, order, layout, and floating state for eligible windows that are still visible on their original displays. Moves between displays, configuration changes, and native desktop transfers are not undone. Default configs bind `Option+Space` then `u`; add `undo_layout = "u"` under `[prefix_keys]` if using an existing custom table.
+- `preview_grouping` takes a batch such as `{"groups":[{"name":"Terminals","windows":[12,17],"layout":"grid","key":"t"}]}`. Get current window IDs from `status`. Murmur shows proposed group outlines and a keyboard hint without moving windows. Each proposed group must stay on one display. Unlisted windows keep their membership, but their tiles can reflow.
+- Apply with the keyboard or call `apply_grouping` with the returned `plan_id` after user approval. Murmur rejects stale plans. `cancel_grouping` dismisses a preview without changing the layout.
+- After applying, a brief toast shows how to undo. Choose **Undo Layout Change** from the menu, run `murmur undo`, or call `undo_layout`. Undo also covers layout changes from normal shortcut commands. It restores session grouping, order, layout, and floating state for eligible windows that are still visible on their original displays. Moves between displays, configuration changes, and native desktop transfers are not undone. Default configs bind `Option+Space` then `u`; add `undo_layout = "u"` under `[prefix_keys]` if using an existing custom table.
 - `config_read` returns TOML. `config_write` validates and atomically replaces it. Pass the previous text as `expected_toml` to guard against intervening edits; run `retile` if the new layout should apply immediately.
 
 ```sh

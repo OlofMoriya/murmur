@@ -27,7 +27,7 @@ fn tools() -> Value {
         ),
         tool(
             "move_window",
-            "Swap with the neighboring tile in the same group.",
+            "Swap the selected window with a neighboring tile on the same display. Across groups, the two windows exchange group membership.",
             schema(json!({"direction":dir,"window":win}), &["direction"])
         ),
         tool(
@@ -76,6 +76,11 @@ fn tools() -> Value {
             "new_group",
             "Move a window into a new group on the same display.",
             schema(json!({"window":win}), &[])
+        ),
+        tool(
+            "reset_groups",
+            "Merge tiled windows on the focused display’s current desktop into one default group. Leaves floating windows and other desktops alone. Can be undone. Optionally specify a display ID.",
+            schema(json!({"display":{"type":"integer","minimum":1}}), &[])
         ),
         tool(
             "set_layout",
@@ -168,7 +173,8 @@ fn invoke(name: &str, mut args: Value) -> Result<Value, String> {
         | "apply_grouping" | "cancel_grouping" | "undo_layout" => ipc::call(name, args),
         "focus_direction" | "focus_window" | "move_window" | "toggle_float" | "send_to_group"
         | "send_to_group_id" | "send_to_display" | "send_to_space" | "name_group" | "new_group"
-        | "set_layout" | "cycle_layout" | "toggle_stack" | "retile" | "set_paused" => {
+        | "reset_groups" | "set_layout" | "cycle_layout" | "toggle_stack" | "retile"
+        | "set_paused" => {
             if obj.contains_key("action") {
                 return Err("unexpected action argument".into());
             }
