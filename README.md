@@ -43,6 +43,8 @@ open "$PWD/dist/Murmur.app"
 
 Run `scripts/install-local.sh` from this checkout to build the app and generate a checksummed cask. It installs Murmur in `/Applications` and links `murmur` into Homebrew’s bin directory. If it’s already installed, run `brew reinstall --cask olofmoriya/murmur-local/murmur` after the script finishes.
 
+To install or upgrade from the private GitHub release instead of building from source, sign in with `gh auth login --hostname github.com` and run `scripts/install-release.sh` (or `scripts/install-release.sh vVERSION` to select a release). It verifies the archive checksum and refreshes the local Homebrew cask. A plain `brew upgrade` can only see the version already recorded by that cask.
+
 Run only one copy at a time. The cask is ad-hoc signed; if macOS blocks it, try the locally built bundle above. No global security setting needs to change.
 
 </details>
