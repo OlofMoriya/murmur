@@ -4,7 +4,7 @@ use crate::{
     resize::TileSizing,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +32,8 @@ pub struct State {
     pub order: Vec<u64>,
     pub layouts: BTreeMap<u64, Layout>,
     pub before_stack: BTreeMap<u64, Layout>,
+    pub stacked_displays: BTreeSet<u32>,
+    pub space_epoch: u64,
     pub labels: BTreeMap<u64, GroupLabel>,
     pub screens: BTreeMap<u32, Rect>,
     pub sizing: BTreeMap<Group, TileSizing>,

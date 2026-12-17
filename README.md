@@ -71,8 +71,8 @@ Use **Name Focused Group…** in the menu to set a session name and a preferred 
 | `Option+Space`, then `h/j/k/l` | Send to the neighboring group on this display |
 | `Option+Shift+F` | Toggle floating; press again to return the focused window to tiling |
 | `Control+.` or `Option+Space`, then `g` | Cycle grid → horizontal → vertical → mixed; if stacked, restore the previous layout |
-| `Control+,` | Toggle stacking for the focused group |
-| `Option+J/K` in a stacked group | Bring the next/previous window to the front |
+| `Control+,` | Stack all tiled windows on the focused display’s current desktop, or restore their previous layouts |
+| `Option+J/K` in a stack | Bring the next/previous window to the front |
 | `Option+Space`, then `m` | Send the window to the configured display or the next display |
 | `Option+Space`, then `1`–`9` | Send the focused window to a numbered desktop on the main display (experimental; opt in below) |
 | `Option+Space`, then `n` | Move the focused window to a new group |
@@ -95,6 +95,8 @@ If `Option+Space` doesn’t switch to the keyboard icon, try **Enter Shortcut Mo
 
 <details>
 <summary>How groups, stacking, and floating work</summary>
+
+**Full-display stack.** `Control+,` gives every visible tiled window on the focused display the full usable tile area, regardless of its group. Floating windows and other displays are left alone. Press it again (or use the cycle-layout shortcut) to return to the group layouts without recreating them. Switching macOS Spaces exits this temporary mode. To stack just one group, set its layout to `stacked` instead.
 
 Groups split the display side by side by default, so up/down group moves only have a destination if you configure a vertical or grid group arrangement. In a stacked group, each member uses the full group rectangle; focusing a member raises it above the others. A new window joins the previously focused visible tiled group when possible. Switching layouts keeps window order. Floating windows can be clicked or focused explicitly through MCP, but have no active group, take no tile, and are skipped by the picker and directional focus. They remain floating until you toggle them back; they normally return to their previous group. If macOS refuses to place the window, it stays floating and `murmur status` reports the failure in `last_float_toggle`. Excluded windows are never moved or returned by the managed-window listing. System Settings is excluded by default. When you close a focused managed window, Murmur keeps macOS’s next focus if it’s a managed window; otherwise it tries the nearest visible managed window, preferring the same group and display.
 

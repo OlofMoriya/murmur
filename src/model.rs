@@ -49,6 +49,10 @@ pub struct Model {
     order: Vec<u64>,
     layouts: BTreeMap<u64, Layout>,
     before_stack: BTreeMap<u64, Layout>,
+    // Full-display stacking is a frame override, not a change to group membership.
+    stacked_displays: BTreeSet<u32>,
+    // Prevent undo from restoring a temporary stack after a macOS Space switch.
+    space_epoch: u64,
     labels: BTreeMap<u64, GroupLabel>,
     recent: BTreeMap<Group, u64>,
     sizing: BTreeMap<Group, TileSizing>,
@@ -256,6 +260,9 @@ impl Model {
         let mut closest = None;
         let mut distance = f64::INFINITY;
         for (group, ids) in self.groups(cfg) {
+            if self.stacked_displays.contains(&group.display) {
+                continue;
+            }
             let group_rects: Vec<_> = plan
                 .groups
                 .iter()
@@ -323,6 +330,7 @@ impl Model {
             .find(|(id, _, r)| *id == source && interaction_start(cfg, *r, start))?;
         let resize = cfg.resize_tiles && near_resize_edge(source.2, start);
         let swap_allowed = cfg.drag_swap
+            && !self.stacked_displays.contains(&source.1.display)
             && !resize
             && start.1 - source.2.y <= 60.
             && slots.iter().any(|(id, g, r)| {
@@ -349,7 +357,7 @@ impl Model {
         if !w.visible || !Self::managed(cfg, w) || self.is_floating(id) || self.group(w) != group {
             return None;
         }
-        if drag.group_gap {
+        if drag.group_gap && !self.stacked_displays.contains(&group.display) {
             return self.resize_group_gap(cfg, drag, end).then_some(true);
         }
         let actual = w.rect;
@@ -362,7 +370,7 @@ impl Model {
             return Some(false);
         }
         let layout = self.layout(group, cfg);
-        if layout == Layout::Stacked {
+        if layout == Layout::Stacked || self.stacked_displays.contains(&group.display) {
             return Some(false);
         }
         let plan = self.plan(cfg);
@@ -503,7 +511,7 @@ impl Model {
     }
 
     pub fn swap_drop(&mut self, cfg: &Config, drag: Drag, end: Point) -> bool {
-        if !drag.swap_allowed {
+        if !drag.swap_allowed || self.stacked_displays.contains(&drag.source.1.display) {
             return false;
         }
         let dx = end.0 - drag.start.0;
@@ -738,6 +746,8 @@ impl Model {
         });
         self.labels.retain(|id, _| groups.contains(id));
         self.recent.retain(|_, id| self.members.contains_key(id));
+        self.stacked_displays
+            .retain(|display| snap.screens.contains_key(display));
         self.snap = snap;
         if let Some(window) = self.snap.windows.values().find(|w| {
             w.visible && w.focused && Self::managed(cfg, w) && !self.members[&w.id].floating
@@ -745,6 +755,10 @@ impl Model {
             self.recent.insert(self.group(window), window.id);
         }
         self.snap.screens != before_screens || self.topology(cfg) != before
+    }
+    pub fn space_changed(&mut self) {
+        self.stacked_displays.clear();
+        self.space_epoch += 1;
     }
     fn managed(cfg: &Config, w: &Window) -> bool {
         w.eligible && !cfg.exclude.iter().any(|r| r.matches(&w.bundle, &w.title))
@@ -822,7 +836,14 @@ impl Model {
         plan
     }
     pub fn frames(&self, cfg: &Config) -> BTreeMap<u64, Rect> {
-        self.plan(cfg).tiles
+        let mut tiles = self.plan(cfg).tiles;
+        for (id, frame) in &mut tiles {
+            let display = self.snap.windows[id].screen;
+            if self.stacked_displays.contains(&display) {
+                *frame = self.snap.screens[&display].inset(cfg.outer_gap);
+            }
+        }
+        tiles
     }
     pub fn status(&self, cfg: &Config, titles: bool) -> Value {
         let groups = self.groups(cfg);
@@ -838,7 +859,7 @@ impl Model {
             .snap
             .screens
             .iter()
-            .map(|(&id, rect)| json!({"id":id,"name":self.snap.screen_names.get(&id),"rect":rect}))
+            .map(|(&id, rect)| json!({"id":id,"name":self.snap.screen_names.get(&id),"rect":rect,"stacked":self.stacked_displays.contains(&id)}))
             .collect::<Vec<_>>();
         json!({"paused":self.paused,"displays":displays,"windows":list,"groups":groups.into_iter().map(|(g,windows)|json!({"group":g,"layout":self.layout(g,cfg),"label":self.labels.get(&g.id),"windows":windows})).collect::<Vec<_>>()})
     }
@@ -934,6 +955,8 @@ impl Model {
                 order: Vec::new(),
                 layouts: self.layouts.clone(),
                 before_stack: self.before_stack.clone(),
+                stacked_displays: self.stacked_displays.clone(),
+                space_epoch: self.space_epoch,
                 labels: self.labels.clone(),
                 screens: self.snap.screens.clone(),
                 sizing: self.sizing.clone(),
@@ -1032,6 +1055,17 @@ impl Model {
             .iter()
             .map(|id| self.snap.windows[id].screen)
             .collect::<BTreeSet<_>>();
+        if self.space_epoch == check.state.space_epoch {
+            self.stacked_displays
+                .retain(|display| !touched_displays.contains(display));
+            self.stacked_displays.extend(
+                check
+                    .state
+                    .stacked_displays
+                    .intersection(&touched_displays)
+                    .copied(),
+            );
+        }
         self.sizing
             .retain(|group, _| !touched_displays.contains(&group.display));
         self.sizing.extend(
@@ -1125,7 +1159,7 @@ impl Model {
             }
         }
         let marks = draft
-            .picker_groups(cfg)
+            .picker_groups_impl(cfg, false)
             .into_iter()
             .enumerate()
             .map(|(i, g)| Mark {
@@ -1151,16 +1185,37 @@ impl Model {
         self.next_group
     }
     pub fn picker_groups(&self, cfg: &Config) -> Vec<PickerGroup> {
+        self.picker_groups_impl(cfg, true)
+    }
+    fn picker_groups_impl(&self, cfg: &Config, show_display_stacks: bool) -> Vec<PickerGroup> {
         let plan = self.plan(cfg);
-        self.groups(cfg)
+        let mut groups = self.groups(cfg);
+        if show_display_stacks {
+            groups.retain(|g, _| !self.stacked_displays.contains(&g.display));
+            for (id, group) in self.topology(cfg) {
+                if self.stacked_displays.contains(&group.display) {
+                    groups.entry(Group { id: 0, ..group }).or_default().push(id);
+                }
+            }
+        }
+        groups
             .into_iter()
             .filter_map(|(group, ids)| {
-                let frame = *plan.groups.get(&group)?;
-                let recent = self
-                    .recent
-                    .get(&group)
-                    .copied()
-                    .filter(|id| ids.contains(id));
+                let display_stack =
+                    show_display_stacks && self.stacked_displays.contains(&group.display);
+                let recent = if display_stack {
+                    ids.iter().copied().find(|id| self.snap.windows[id].focused)
+                } else {
+                    self.recent
+                        .get(&group)
+                        .copied()
+                        .filter(|id| ids.contains(id))
+                };
+                let frame = if display_stack {
+                    self.snap.screens.get(&group.display)?.inset(cfg.outer_gap)
+                } else {
+                    *plan.groups.get(&group)?
+                };
                 let windows = ids
                     .into_iter()
                     .map(|id| {
@@ -1181,7 +1236,7 @@ impl Model {
                     group,
                     frame,
                     label: self.labels.get(&group.id).cloned(),
-                    stacked: self.layout(group, cfg) == Layout::Stacked,
+                    stacked: display_stack || self.layout(group, cfg) == Layout::Stacked,
                     windows,
                     recent,
                 })
@@ -1193,6 +1248,9 @@ impl Model {
             member.floating = floating;
             member.group = group;
         }
+    }
+    pub fn group_label(&self, group: Group) -> Option<&GroupLabel> {
+        self.labels.get(&group.id)
     }
     pub fn focused_group(&self, cfg: &Config) -> Result<Group, String> {
         let w = self.target(cfg, None)?;
@@ -1407,10 +1465,15 @@ impl Model {
             FocusDirection { direction, window } => {
                 let w = self.target(cfg, window)?;
                 let group = self.group(w);
-                if !self.members[&w.id].floating
-                    && self.layout(group, cfg) == Layout::Stacked
-                    && matches!(direction, Direction::Up | Direction::Down)
-                    && let Some(windows) = self.groups(cfg).remove(&group)
+                let display_stack = self.stacked_displays.contains(&w.screen);
+                if matches!(direction, Direction::Up | Direction::Down)
+                    && (display_stack || self.layout(group, cfg) == Layout::Stacked)
+                    && let windows = self
+                        .topology(cfg)
+                        .into_iter()
+                        .filter(|(_, g)| *g == group || (display_stack && g.display == w.screen))
+                        .map(|(id, _)| id)
+                        .collect::<Vec<_>>()
                     && windows.len() > 1
                     && let Some(index) = windows.iter().position(|id| *id == w.id)
                 {
@@ -1440,6 +1503,9 @@ impl Model {
                 let id = w.id;
                 if self.members[&id].floating {
                     return Err("tile the window before swapping it".into());
+                }
+                if self.stacked_displays.contains(&w.screen) {
+                    return Ok(Effect::None);
                 }
                 let plan = self.plan(cfg);
                 let from = plan.tiles.get(&id).copied().unwrap_or(w.rect);
@@ -1526,20 +1592,22 @@ impl Model {
             }
             ToggleStack { window } => {
                 let w = self.target(cfg, window)?;
-                let group = self.group(w);
-                let next = if self.layout(group, cfg) == Layout::Stacked {
-                    self.before_stack
-                        .get(&group.id)
-                        .copied()
-                        .unwrap_or(Layout::Grid)
-                } else {
-                    Layout::Stacked
-                };
-                self.set_layout(cfg, w.id, next)
+                let display = w.screen;
+                if !self.stacked_displays.remove(&display) {
+                    if !self.topology(cfg).iter().any(|(_, g)| g.display == display) {
+                        return Err("no tiled windows on this display".into());
+                    }
+                    self.stacked_displays.insert(display);
+                }
+                Ok(Effect::RetileDisplay(display))
             }
             CycleLayout { window } => {
                 let w = self.target(cfg, window)?;
+                let id = w.id;
                 let group = self.group(w);
+                if self.stacked_displays.remove(&group.display) {
+                    return Ok(Effect::RetileDisplay(group.display));
+                }
                 let next = match self.layout(group, cfg) {
                     Layout::Grid => Layout::Horizontal,
                     Layout::Horizontal => Layout::Vertical,
@@ -1551,7 +1619,7 @@ impl Model {
                         .copied()
                         .unwrap_or(Layout::Grid),
                 };
-                self.set_layout(cfg, w.id, next)
+                self.set_layout(cfg, id, next)
             }
         }
     }
@@ -1678,7 +1746,7 @@ mod tests {
         let toggle = || Command::ToggleStack { window: None };
         let layout = |model: &Model| model.layout(model.group(&model.snap.windows[&1]), &cfg);
         model.command(&cfg, set(Layout::Vertical)).unwrap();
-        model.command(&cfg, toggle()).unwrap();
+        model.command(&cfg, set(Layout::Stacked)).unwrap();
         assert_eq!(layout(&model), Layout::Stacked);
         model.command(&cfg, cycle()).unwrap();
         assert_eq!(layout(&model), Layout::Vertical);
@@ -1716,6 +1784,96 @@ mod tests {
         );
     }
     #[test]
+    fn display_stack_crosses_groups_without_changing_their_layouts() {
+        let mut model = Model::default();
+        let cfg = Config::default();
+        let bounds = Rect {
+            x: 0.,
+            y: 30.,
+            w: 900.,
+            h: 600.,
+        };
+        let external = Rect { x: 900., ..bounds };
+        let window = |id| Window {
+            id,
+            screen: if id == 4 { 2 } else { 1 },
+            rect: bounds,
+            bundle: if id == 6 {
+                "com.apple.systempreferences"
+            } else {
+                "test.app"
+            }
+            .into(),
+            title: String::new(),
+            eligible: true,
+            visible: id != 5,
+            focused: id == 1,
+        };
+        model.update(
+            Snapshot {
+                screens: [(1, bounds), (2, external)].into(),
+                windows: (1..=7).map(|id| (id, window(id))).collect(),
+                ..Snapshot::default()
+            },
+            &cfg,
+        );
+        model.assign(2, 1);
+        model.next_group = 1;
+        model
+            .command(&cfg, Command::ToggleFloat { window: Some(3) })
+            .unwrap();
+        let toggle = || Command::ToggleStack { window: None };
+        let split = model.frames(&cfg);
+        let before = model.checkpoint(&cfg);
+        assert_ne!(split[&1], split[&2]);
+        assert!(matches!(
+            model.command(&cfg, toggle()).unwrap(),
+            Effect::RetileDisplay(1)
+        ));
+        let stacked = model.frames(&cfg);
+        for id in [1, 2, 7] {
+            assert_eq!(stacked[&id], bounds.inset(cfg.outer_gap));
+        }
+        for id in [3, 5, 6] {
+            assert!(!stacked.contains_key(&id));
+        }
+        assert_eq!(stacked[&4], split[&4]);
+        // Window 2 was assigned last, after window 7, even though it has a lower ID.
+        for (direction, id) in [(Direction::Up, 2), (Direction::Down, 7)] {
+            let effect = model
+                .command(
+                    &cfg,
+                    Command::FocusDirection {
+                        direction,
+                        window: None,
+                    },
+                )
+                .unwrap();
+            assert!(matches!(effect, Effect::Focus(actual) if actual == id));
+        }
+        let picker = model.picker_groups(&cfg);
+        assert_eq!(picker.len(), 2);
+        assert!(picker[0].stacked);
+        assert_eq!(
+            picker[0].windows.iter().map(|w| w.id).collect::<Vec<_>>(),
+            [1, 7, 2]
+        );
+        let overlay = model.checkpoint(&cfg);
+        model.command(&cfg, toggle()).unwrap();
+        assert_eq!(model.frames(&cfg), split);
+        assert_eq!(model.checkpoint(&cfg).state, before.state);
+        model.restore_checkpoint(&cfg, &overlay);
+        assert_eq!(model.frames(&cfg), stacked);
+        model
+            .command(&cfg, Command::CycleLayout { window: None })
+            .unwrap();
+        assert_eq!(model.frames(&cfg), split);
+        model.restore_checkpoint(&cfg, &overlay);
+        model.space_changed();
+        model.restore_checkpoint(&cfg, &overlay);
+        assert_eq!(model.frames(&cfg), split);
+    }
+    #[test]
     fn inactive_desktop_preserves_stack_membership_order_and_name() {
         let cfg = Config::default();
         let mut model = Model::default();
@@ -1750,7 +1908,13 @@ mod tests {
         };
         model.update(snap(&[1, 2]), &cfg);
         model
-            .command(&cfg, Command::ToggleStack { window: Some(1) })
+            .command(
+                &cfg,
+                Command::SetLayout {
+                    layout: Layout::Stacked,
+                    window: Some(1),
+                },
+            )
             .unwrap();
         model
             .command(
@@ -1959,7 +2123,13 @@ mod tests {
             .command(&cfg, Command::NewGroup { window: Some(3) })
             .unwrap();
         model
-            .command(&cfg, Command::ToggleStack { window: Some(1) })
+            .command(
+                &cfg,
+                Command::SetLayout {
+                    layout: Layout::Stacked,
+                    window: Some(1),
+                },
+            )
             .unwrap();
         model
             .command(&cfg, Command::ToggleFloat { window: Some(4) })

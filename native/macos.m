@@ -907,7 +907,7 @@ static void showGuide(void) {
     [self addCommand:@"Retile Visible Groups" tag:10 to:layout];
     [self addCommand:@"Toggle Floating" tag:11 to:layout];
     [self addCommand:@"Cycle Group Layout" tag:12 to:layout];
-    [self addCommand:@"Toggle Stacked Group" tag:15 to:layout];
+    [self addCommand:@"Toggle Full-Display Stack" tag:15 to:layout];
     [layout addItem:NSMenuItem.separatorItem];
     [self addCommand:@"Name Focused Group…" tag:34 to:layout];
     [self addCommand:@"Move to New Group" tag:13 to:layout];

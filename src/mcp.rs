@@ -92,12 +92,12 @@ fn tools() -> Value {
         ),
         tool(
             "cycle_layout",
-            "Cycle a group's split layouts, or leave its stack and restore the previous layout.",
+            "Cycle a group's split layouts, or leave the active display or group stack.",
             schema(json!({"window":win}), &[])
         ),
         tool(
             "toggle_stack",
-            "Stack a group's windows, or restore its previous split layout.",
+            "Stack all visible tiled windows on the target window's display, or restore their group layouts.",
             schema(json!({"window":win}), &[])
         ),
         tool(

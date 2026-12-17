@@ -223,6 +223,7 @@ impl App {
         self.dirty |= dirty || self.trusted != trusted;
         self.trusted = trusted;
         if SPACE_CHANGED.with(|changed| changed.replace(false)) {
+            self.model.space_changed();
             self.space_settles_at = now + Duration::from_millis(450);
             self.reflow_after_space = true;
             self.dirty = true;
@@ -1004,7 +1005,9 @@ impl App {
             }
             if matches!(
                 &command,
-                Command::ToggleFloat { window: None } | Command::ResetGroups { .. }
+                Command::ToggleFloat { window: None }
+                    | Command::ToggleStack { window: None }
+                    | Command::ResetGroups { .. }
             ) || self.dirty && self.last_scan.elapsed() >= Duration::from_millis(120)
             {
                 self.rescan();
@@ -1472,14 +1475,8 @@ impl App {
                     return Err("grant Murmur Accessibility permission first".into());
                 }
                 let group = self.model.focused_group(&self.config)?;
-                let label = self
-                    .model
-                    .picker_groups(&self.config)
-                    .into_iter()
-                    .find(|g| g.group == group)
-                    .and_then(|g| g.label);
-                let title = CString::new(label.as_ref().map_or("", |l| l.name.as_str()))
-                    .unwrap_or_default();
+                let label = self.model.group_label(group);
+                let title = CString::new(label.map_or("", |l| l.name.as_str())).unwrap_or_default();
                 let key = CString::new(label.map_or_else(String::new, |l| l.key.to_string()))
                     .unwrap_or_default();
                 unsafe {
